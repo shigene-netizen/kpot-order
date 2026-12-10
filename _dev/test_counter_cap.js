@@ -141,20 +141,21 @@ console.log((orderOk ? '  ok  ' : '  FAIL') +
   '  handleCreateOrder calls counterChannelVerdict BEFORE counterCapVerdict' +
   (orderOk ? '' : '\n         channelAt=' + channelAt + ' capAt=' + capAt));
 
-/* --- the shipped config really does set $30 ------------------------------ */
-/* Pins the owner's actual decision, so a stray edit to config.js is caught.
-   Comments are stripped first: the config's own explanatory comment mentions
-   "maxTotal: 0", and a naive regex reads that as the real setting. */
+/* --- the shipped config really does set $20 ------------------------------ */
+/* Pins the owner's actual decision (2026-12-10: lowered from $30 to $20), so a
+   stray edit to config.js is caught. Comments are stripped first: the config's
+   own explanatory comment mentions "maxTotal: 0", and a naive regex reads that
+   as the real setting. */
 const configSrc = fs.readFileSync(path.join(ROOT, 'assets', 'config.js'), 'utf8');
 const configCode = configSrc
   .replace(/\/\*[\s\S]*?\*\//g, '')   // block comments
   .replace(/\/\/[^\n]*/g, '');        // line comments
 const m = configCode.match(/counter:\s*\{[\s\S]*?maxTotal:\s*([0-9.]+)/);
 const shipped = m ? Number(m[1]) : null;
-const cfgOk = shipped === 30;
+const cfgOk = shipped === 20;
 if (cfgOk) pass++; else fail++;
 console.log((cfgOk ? '  ok  ' : '  FAIL') +
-  '  config.js ships maxTotal = 30 (owner decision)' +
+  '  config.js ships maxTotal = 20 (owner decision, 2026-12-10)' +
   (cfgOk ? '' : '\n         parsed maxTotal = ' + shipped));
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

@@ -1798,7 +1798,20 @@ function shouldAutoPrepare(order, opts) {
      'preparing', the ticket waits with it without the print queue knowing
      anything about schedules. */
   if (scheduledForMsOf(order) > Date.now()) return false;
-  if (order.orderType === 'dinein') return true;
+  if (order.orderType === 'dinein') {
+    /* Owner's decision (2026-12-10): a dine-in order OVER the counter cap
+       ($20) must be paid before it cooks. Small tabs still cook on arrival —
+       the guest is at the table, and the tab is the design. A large one can
+       only exist as an online order (the cap refuses it at the counter), so
+       it arrives unpaid and is left in 'received' until Stripe's answer or a
+       staff PATCH confirms the money; that call re-runs this and it cooks
+       then. Safe against a forged creation payload: order creation coerces
+       any claimed 'verified' back to unpaid, so isPaidStatus is only true
+       here for a genuinely settled (or $0) order. */
+    const cap = counterMaxTotal();
+    if (cap > 0 && Number(order.total) > cap && !L.isPaidStatus(order.paymentStatus)) return false;
+    return true;
+  }
   /* A pickup/delivery order needs confirmed money — but only when the caller
      is allowed to claim it. The checkout payload is PUBLIC: anyone can POST
      {"paymentStatus":"verified"} with curl. That number is stored and shown on
@@ -2064,7 +2077,24 @@ function counterChannelVerdict(payMethod, orderType) {
 function kitchenHold(order) {
   if (!order) return { blocked: false };
   const t = order.orderType;
-  if (t === 'dinein') return { blocked: false };     // the tab is the design
+  if (t === 'dinein') {
+    /* Owner's decision (2026-12-10): a dine-in order OVER the counter cap
+       ($20) must be prepaid before it cooks — a large tab is a large no-show
+       risk, and the cap already refuses it as a counter order, so it only
+       reaches the kitchen as an online order that is still unpaid. Small
+       tabs (<= cap) keep the "tab is the design" behaviour and are never
+       held. Judged on the same cap as counterCapVerdict, so the two can't
+       drift. */
+    const cap = counterMaxTotal();
+    if (!(cap > 0 && Number(order.total) > cap)) return { blocked: false };
+    if (L.isPaidStatus(order.paymentStatus)) return { blocked: false };
+    return {
+      blocked: true,
+      code: 'unpaid_before_kitchen',
+      channel: 'dinein',
+      total: Number(order.total) || 0
+    };
+  }
   /* Not dine-in → the money must be in. Fails closed on a type we do not
      recognise for the same reason as the payment arm above: a typo must never
      be the thing that lets unpaid food start cooking. */
@@ -2593,7 +2623,14 @@ async function handleListOrders(req, res) {
     };
   }
 
-  return sendJSON(res, 200, { orders: list, store: storeStatus, members });
+  /* counterCap lets the board mirror kitchenHold() for a large unpaid dine-in
+     order — same reason the pickup/delivery hold is mirrored there: never
+     offer a PREPARING button the server will refuse. */
+  return sendJSON(res, 200, {
+    orders: list,
+    store: Object.assign({}, storeStatus, { counterCap: counterMaxTotal() }),
+    members
+  });
 }
 
 function publicOrderView(o) {
@@ -2740,7 +2777,8 @@ async function handleUpdateOrder(req, res, id) {
     const hold = kitchenHold(
       { orderType: o.orderType, total: o.total, paymentStatus: nextPayment });
     if (hold.blocked) {
-      const label = hold.channel === 'delivery' ? 'Delivery' : 'Pickup';
+      const label = hold.channel === 'delivery' ? 'Delivery'
+        : hold.channel === 'dinein' ? 'Dine-In' : 'Pickup';
       console.warn('[kpot] held ' + hold.channel + ' order ' + id + ' out of the kitchen — payment ' +
         (nextPayment || '(none)') + ', $' + hold.total.toFixed(2) + ' not confirmed');
       return sendJSON(res, 409, {

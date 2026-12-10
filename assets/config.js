@@ -253,8 +253,11 @@ const CONFIG = {
 
          The ceiling below still applies to the one channel that may pay at
          the counter (dine-in): a very large table tab must still be
-         prepaid. */
-      maxTotal: 30
+         prepaid. Owner's decision (2026-12-10): that ceiling is now $20 —
+         a dine-in order over $20 must be paid before it is accepted (it
+         cannot run as a table tab), so it is forced through online payment
+         and is held out of the kitchen until the money is confirmed. */
+      maxTotal: 20
     },
 
     stripe: {

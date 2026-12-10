@@ -9,7 +9,7 @@
  *
  * It boots the real server on a scratch port, posts real orders, and checks
  * the HTTP status + error code. The rules covered:
- *   - the $30 ceiling (counter_over_cap) — now purely a TABLE-TAB rule, since
+ *   - the $20 ceiling (counter_over_cap) — now purely a TABLE-TAB rule, since
  *     the counter is dine-in only
  *   - the channel ban on delivery (counter_not_allowed)
  *   - and the interaction that makes the ceiling a table rule: the same big
@@ -47,7 +47,7 @@ const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 /* One 'Hot Pot To Go' bowl is $15.99 (builder base price). `orderType` is a
    parameter because the ceiling's remaining job is DINE-IN: since 2026-10-22
    (owner's final decision) pay-at-counter is refused on pickup and delivery
-   outright (counter_not_allowed) — so a pickup cart over $30 would be
+   outright (counter_not_allowed) — so a pickup cart over $20 would be
    measuring the wrong rule. The pickup interaction is pinned below instead. */
 function orderFor(qty, payMethod, token, orderType) {
   const unit = 15.99;
@@ -234,17 +234,17 @@ waitForHealth(60)
       check('counter $50.85 pickup → REFUSED for the CHANNEL, not the ceiling',
         r.status === 400 && r.j && r.j.error === 'counter_not_allowed',
         'status=' + r.status + ' body=' + JSON.stringify(r.j));
-      check('…and the guest is never told about the $30 cap here',
-        !!(r.j && !/over \$30/i.test(r.j.message || '')),
+      check('…and the guest is never told about the $20 cap here',
+        !!(r.j && !/over \$20/i.test(r.j.message || '')),
         'message=' + JSON.stringify(r.j && r.j.message));
       return post(orderFor(3, 'counter', 'big'));
     }).then((r) => {
-      /* $50.85 on dine-in — over the $30 ceiling, must be REFUSED by it. */
+      /* $50.85 on dine-in — over the $20 ceiling, must be REFUSED by it. */
       check('counter $50.85 dine-in (over cap) → REFUSED with counter_over_cap',
         r.status === 400 && r.j && r.j.error === 'counter_over_cap',
         'status=' + r.status + ' body=' + JSON.stringify(r.j));
       check('refusal names the cap and the total',
-        r.j && r.j.cap === 30 && r.j.total === 50.85,
+        r.j && r.j.cap === 20 && r.j.total === 50.85,
         'cap=' + (r.j && r.j.cap) + ' total=' + (r.j && r.j.total));
       check('refusal tells the guest what to do',
         !!(r.j && /paid online/i.test(r.j.message || '')),
@@ -256,17 +256,17 @@ waitForHealth(60)
       check('stripe $50.85 (over cap) → accepted (prepaid, cap does not apply)',
         r.status === 200 && r.j && r.j.ok === true,
         'status=' + r.status + ' body=' + JSON.stringify(r.j));
-      /* Control: a dine-in order between the two thresholds pays at the
-         counter — the pickup rule must not touch it. */
+      /* Control: a dine-in order UNDER the cap pays at the counter — the
+         pickup rule must not touch it. */
       return post(orderFor(1, 'counter', 'dinein20'));
     }).then((r) => {
-      check('control: counter $16.95 dine-in → accepted (the counter is dine-in only, and this is dine-in)',
+      check('control: counter $16.95 dine-in → accepted (the counter is dine-in only, and this is under the $20 cap)',
         r.status === 200 && r.j && r.j.ok === true,
         'status=' + r.status + ' body=' + JSON.stringify(r.j));
-      /* Exactly at the ceiling — must be allowed. */
+      /* Two bowls = $33.90, over the cap — must be refused. */
       return post(orderFor(2, 'counter', 'exact'));
     }).then((r) => {
-      check('counter $33.90 dine-in (over cap) → refused',
+      check('counter $33.90 dine-in (over the $20 cap) → refused',
         r.status === 400 && r.j && r.j.error === 'counter_over_cap',
         'status=' + r.status + ' body=' + JSON.stringify(r.j));
       console.log('\n--- pay at the counter on DELIVERY ---');

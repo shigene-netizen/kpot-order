@@ -19,14 +19,20 @@
  *      'preparing' is REFUSED (unpaid_before_kitchen), and no ticket is
  *      queued. Confirming the payment (💵 Collected) releases it.
  *
+ *   3. DINE-IN TAB ARM (2026-12-10) — a dine-in order OVER the $20 cap is
+ *      refused as a counter order at creation, so it can only arrive as an
+ *      online (unpaid) order; that one is held out of the kitchen until the
+ *      money is confirmed. A dine-in tab AT OR UNDER the cap still cooks
+ *      unpaid — the tab is the design.
+ *
  * Controls, without which a bug that blocked every order would still pass:
- *   - the same cart on DINE-IN still pays at the counter and cooks unpaid —
- *     the guest is at a table, that is the design;
- *   - a very large DINE-IN tab is still refused by the $30 ceiling, so the
+ *   - a SMALL cart on DINE-IN still pays at the counter and cooks unpaid —
+ *     the guest is at a table, that is the design, up to the $20 tab cap;
+ *   - a very large DINE-IN tab is still refused by the $20 ceiling, so the
  *     ceiling is provably still alive behind the channel rule;
  *   - a legacy counter pickup order (seeded, as pre-deploy data would be) is
  *     held the same way and released by Collected — including a $16.95 one,
- *     which the retired $20 threshold would have let straight through;
+ *     which no size threshold waves through any more;
  *   - with no online method configured the refusal still happens, and its
  *     message tells the guest to phone the shop instead of pointing at a
  *     Pay Online button that does not exist.
@@ -56,9 +62,9 @@ const SCRATCH2 = fs.mkdtempSync(path.join(os.tmpdir(), 'kpot-prepay-nokey-'));
 
 /* Item DESCRIPTORS only — the server prices them from the menu file. One bowl
    is $15.99 and a side of fries is $2.99, so bowl + fries = $18.98 + 6% tax =
-   $20.12. That number matters twice: it is under the $30 table-tab ceiling
-   (so a refusal of it cannot be the ceiling), and it is exactly the kind of
-   cart the old $20 pickup threshold used to catch. */
+   $20.12 — just OVER the $20 dine-in tab cap (2026-12-10, owner's decision).
+   That is why every dine-in control below uses the single bowl ($16.95), the
+   smallest cart that is still under the cap. Two bowls = $33.90, far over. */
 const BOWL = { kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: 15.99, mods: [], addons: [], note: '' };
 const FRIES = { kind: 'simple', name: 'Side of Fries', qty: 1, unit: 2.99, mods: [], addons: [], note: '' };
 
@@ -281,14 +287,20 @@ async function main() {
   const small = await price(BASE, 'pickup', [BOWL]);                    // $16.95
   const mid = await price(BASE, 'pickup', [BOWL, FRIES]);               // $20.12
   const big = await price(BASE, 'pickup', [{ ...BOWL, qty: 2 }]);       // $33.90
+  /* Dine-in is priced through the server too — a delivery fee difference
+     would otherwise make the cap assertion judge a number the server never
+     computed. */
+  const dineinSmall = await price(BASE, 'dinein', [BOWL]);              // $16.95
 
   section('the carts (server-priced)');
-  check('a single bowl prices at $' + small.total.toFixed(2) + ' (under every old threshold)',
+  check('a single bowl prices at $' + small.total.toFixed(2) + ' (under the $20 tab cap)',
     small.total < 20, 'small=' + small.total);
-  check('bowl + fries prices at $' + mid.total.toFixed(2) + ' (under the $30 table-tab ceiling)',
+  check('…and the same bowl on DINE-IN is $' + dineinSmall.total.toFixed(2) + ', still under the cap',
+    dineinSmall.total > 0 && dineinSmall.total <= 20, 'dineinSmall=' + dineinSmall.total);
+  check('bowl + fries prices at $' + mid.total.toFixed(2) + ' (OVER the $20 tab cap — the cart the ceiling must catch)',
     mid.total > 20 && mid.total <= 30,
     'mid=' + mid.total + ' (subtotal ' + mid.subtotal + ' + tax ' + mid.tax + ')');
-  check('two bowls price at $' + big.total.toFixed(2) + ' (over the ceiling)',
+  check('two bowls price at $' + big.total.toFixed(2) + ' (far over the cap)',
     big.total > 30, 'big=' + big.total);
 
   /* ---- payment arm ----------------------------------------------------- */
@@ -337,21 +349,32 @@ async function main() {
     deliveryStripe.status === 200 && deliveryStripe.j && deliveryStripe.j.ok === true,
     'status=' + deliveryStripe.status + ' body=' + JSON.stringify(deliveryStripe.j));
 
-  /* Control: the SAME cart on DINE-IN still pays at the counter. The guest is
-     at a table, in the building, and the tab is the design. */
+  /* Control: a SMALL cart on DINE-IN still pays at the counter. The guest is
+     at a table, in the building, and the tab is the design — up to the cap. */
   const dinein = await post(BASE,
-    orderFor('KP-PP-DINE-' + TOKEN, [BOWL, FRIES], mid, 'counter', 'dinein',
+    orderFor('KP-PP-DINE-' + TOKEN, [BOWL], dineinSmall, 'counter', 'dinein',
       { orderType: 'dinein', table: '5' }));
-  check('control: the same $' + mid.total.toFixed(2) + ' on DINE-IN, counter → accepted',
+  check('control: a $' + dineinSmall.total.toFixed(2) + ' DINE-IN tab, counter → accepted',
     dinein.status === 200 && dinein.j && dinein.j.ok === true,
     'status=' + dinein.status + ' body=' + JSON.stringify(dinein.j));
 
-  /* Control: the table-tab ceiling is still alive BEHIND the channel rule —
-     otherwise "dine-in may pay at the counter" would be unbounded. */
+  /* Control: the $20 table-tab ceiling is still alive BEHIND the channel rule —
+     otherwise "dine-in may pay at the counter" would be unbounded. $20.12 is
+     the tightest case: one cent over the cap is already refused. */
+  const dineinMid = await post(BASE,
+    orderFor('KP-PP-DINE-MID-' + TOKEN, [BOWL, FRIES], mid, 'counter', 'dineinmid',
+      { orderType: 'dinein', table: '6' }));
+  check('control: a $' + mid.total.toFixed(2) + ' DINE-IN tab (just over the cap) → REFUSED with counter_over_cap',
+    dineinMid.status === 400 && dineinMid.j && dineinMid.j.error === 'counter_over_cap',
+    'status=' + dineinMid.status + ' body=' + JSON.stringify(dineinMid.j));
+  check('…and the refusal quotes the $20 cap',
+    !!(dineinMid.j && dineinMid.j.cap === 20),
+    'cap=' + (dineinMid.j && dineinMid.j.cap));
+
   const dineinBig = await post(BASE,
     orderFor('KP-PP-DINE-BIG-' + TOKEN, [{ ...BOWL, qty: 2 }], big, 'counter', 'dineinbig',
-      { orderType: 'dinein', table: '6' }));
-  check('control: a $' + big.total.toFixed(2) + ' DINE-IN tab is still refused by the $30 ceiling',
+      { orderType: 'dinein', table: '8' }));
+  check('control: a $' + big.total.toFixed(2) + ' DINE-IN tab is still refused by the $20 ceiling',
     dineinBig.status === 400 && dineinBig.j && dineinBig.j.error === 'counter_over_cap',
     'status=' + dineinBig.status + ' body=' + JSON.stringify(dineinBig.j));
 
@@ -407,12 +430,44 @@ async function main() {
     (await orderAt(BASE, pickupId) || {}).paymentStatus === 'paid',
     'paymentStatus=' + (await orderAt(BASE, pickupId) || {}).paymentStatus);
 
-  /* Control: dine-in cooks unpaid — that is the design, not a hole. */
+  /* Control: a SMALL dine-in tab cooks unpaid — that is the design, not a hole. */
   const dineinId = 'KP-PP-DINE-' + TOKEN;
   const dineinPrep = await patch(BASE, dineinId, { status: 'preparing' });
-  check('control: the DINE-IN order cooks UNPAID',
+  check('control: a SMALL dine-in tab cooks UNPAID',
     dineinPrep.status === 200 && dineinPrep.j && dineinPrep.j.status === 'preparing',
     'status=' + dineinPrep.status + ' body=' + JSON.stringify(dineinPrep.j));
+
+  /* ---- the owner's new rule (2026-12-10): a dine-in tab OVER the cap must be
+     paid before it cooks, not just refused as a counter order. It can only
+     reach the board as an online order, which arrives unpaid — so the kitchen
+     arm is the one that has to hold it. */
+  section('kitchen arm — a dine-in tab over the $20 cap cannot be cooked unpaid');
+  const dineinUnpaidId = 'KP-PP-DINE-UNPAID-' + TOKEN;
+  const dineinUnpaid = await post(BASE,
+    orderFor(dineinUnpaidId, [BOWL, FRIES], mid, 'stripe', 'dineinunpaid',
+      { orderType: 'dinein', table: '9' }));
+  check('an over-cap $' + mid.total.toFixed(2) + ' dine-in order placed online → accepted, unpaid',
+    dineinUnpaid.status === 200 && dineinUnpaid.j && dineinUnpaid.j.ok === true,
+    'status=' + dineinUnpaid.status + ' body=' + JSON.stringify(dineinUnpaid.j));
+  const heldDinein = await patch(BASE, dineinUnpaidId, { status: 'preparing' });
+  check('staff tapping PREPARING on it → REFUSED with unpaid_before_kitchen',
+    heldDinein.status === 409 && heldDinein.j && heldDinein.j.error === 'unpaid_before_kitchen',
+    'status=' + heldDinein.status + ' body=' + JSON.stringify(heldDinein.j));
+  check('…and the hold names the dine-in channel',
+    heldDinein.j && heldDinein.j.channel === 'dinein',
+    'channel=' + (heldDinein.j && heldDinein.j.channel));
+  check('…and no ticket was queued for it',
+    readJobs(PRINT_FILE).filter((j) => j.orderId === dineinUnpaidId).length === 0,
+    'jobs=' + readJobs(PRINT_FILE).length);
+  const dineinCollected = await patch(BASE, dineinUnpaidId, { paymentStatus: 'paid' });
+  const dineinCook = await patch(BASE, dineinUnpaidId, { status: 'preparing' });
+  check('Collected releases it, and then it cooks',
+    dineinCollected.status === 200 && dineinCook.status === 200 && dineinCook.j.status === 'preparing',
+    'collected=' + dineinCollected.status + ' prep=' + dineinCook.status);
+  const dineinJobs = await jobsWait(PRINT_FILE, dineinUnpaidId, 1);
+  check('with its kitchen ticket',
+    dineinJobs.length === 1 && dineinJobs[0].kind === 'kitchen',
+    'jobs=' + JSON.stringify(dineinJobs.map((j) => j.id)));
 
   /* The legacy counter order: held exactly like a fresh one, released by the
      same tap. $16.95 — the retired threshold would have waved it through. */
@@ -461,11 +516,15 @@ async function main() {
     nokeyCollected.status === 200 && nokeyCook.status === 200 && nokeyCook.j.status === 'preparing',
     'collected=' + nokeyCollected.status + ' prep=' + nokeyCook.status);
 
-  /* Dine-in is untouched by any of this, even with no online method at all. */
+  /* Dine-in is untouched by the CHANNEL rule even with no online method at
+     all. Note this cart is $20.12 — over the cap — and it is still accepted,
+     because counterCapVerdict deliberately fails open when there is nothing to
+     fall back to ("a ceiling with no alternative blocks every large order").
+     The cap is NOT what this check is about; the channel rule is. */
   const nokeyDine = await post(BASE2,
     orderFor('KP-PP-NOKEY-DINE-' + TOKEN, [BOWL, FRIES], nokeyMid, 'counter', 'nokeydine',
       { orderType: 'dinein', table: '7' }));
-  check('control: DINE-IN still accepts pay-at-counter with no online method',
+  check('control: DINE-IN still accepts pay-at-counter with no online method (the cap fails open there)',
     nokeyDine.status === 200 && nokeyDine.j && nokeyDine.j.ok === true,
     'status=' + nokeyDine.status + ' body=' + JSON.stringify(nokeyDine.j));
 

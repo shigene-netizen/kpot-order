@@ -16,7 +16,7 @@
 
      1. THE BLOCKED CARD. On a pickup order the counter card is visible but
         disabled, marked aria-disabled, and its blurb names the CHANNEL —
-        not the general $30 ceiling.
+        not the general $20 ceiling.
 
      2. THE FALLBACK. The guest is moved to an online method rather than left
         on a card that would be refused, and the hint under the options says
@@ -162,8 +162,9 @@ const TOASTS = `(() => Array.from(document.querySelectorAll('#toasts .toast')).m
 /* Cart seeding. The cart lives in localStorage and survives a reload, so the
    item shapes below are exactly what addToCart() would have written — same
    fields, same prices as the menu (the server re-prices regardless). One bowl
-   is $15.99 + 6% tax = $16.95: comfortably under the $30 table-tab ceiling,
-   and under the $20 pickup threshold this rule used to have. */
+   is $15.99 + 6% tax = $16.95: under the $20 table-tab cap (so no check below
+   can be measuring the cap), and the exact size the old $20 pickup threshold
+   used to wave through. */
 const BOWL = { uid: 'probe-bowl', qty: 1, name: 'Hot Pot To Go', unit: 15.99, kind: 'hotpot', mods: [], addons: [], note: '', sig: '["Hot Pot To Go",[],[]]' };
 const FRIES = { uid: 'probe-fries', qty: 1, name: 'Side of Fries', unit: 2.99, kind: 'simple', mods: [], addons: [], note: '', sig: '["Side of Fries",[]]' };
 
@@ -293,7 +294,7 @@ async function main() {
     /* Asserted from the BILL, so a seeded-cart mistake cannot masquerade as
        the rule working. */
     const cartTotal = await cdp.evalJs(TOTAL_ROW('#cartTotals'));
-    check('the cart totals $16.95 — under the retired $20 threshold, under the $30 ceiling',
+    check('the cart totals $16.95 — under the $20 cap, so the cap cannot be what the checks below measure',
       !!cartTotal && /16\.95/.test(cartTotal), 'cartTotal=' + cartTotal);
 
     await clickToCheckout(cdp);

@@ -545,10 +545,17 @@ function needsCollect(o) {
    greyed out and the reason is on the card, where the person who can take
    the money is already looking.
 
-   Dine-in is exempt — the tab is the design. */
+   Dine-in is exempt EXCEPT when it is over the counter cap ($20): a large
+   table tab must be prepaid before it cooks (owner rule, 2026-12-10), so it is
+   held like pickup/delivery until the money is confirmed. Small tabs keep the
+   "tab is the design" behaviour. Mirrors the dine-in branch of kitchenHold(). */
 function kitchenHeld(o) {
-  if (o.orderType !== 'pickup' && o.orderType !== 'delivery') return false;
   if (o.status === 'cancelled') return false;
+  if (o.orderType === 'dinein') {
+    if (!(boardCap > 0 && Number(o.total) > boardCap)) return false;
+    return needsCollect(o);
+  }
+  if (o.orderType !== 'pickup' && o.orderType !== 'delivery') return false;
   return needsCollect(o);
 }
 
@@ -686,6 +693,10 @@ let boardOrders = [];
    Sent alongside the orders so the board can show a balance without a second
    request — and so the key here matches the server's exactly. */
 let boardMembers = {};
+/* The pay-at-counter ceiling ($20), sent by the server with the store block.
+   Used by kitchenHeld() to hold a large unpaid dine-in order out of PREPARING
+   exactly as the server's kitchenHold() does. 0 means "no cap configured". */
+let boardCap = 0;
 
 /* Mirrors customers.js normalizePhone(). Only a LOOKUP key: it decides which
    row to read, never what a guest is owed. */
@@ -797,6 +808,7 @@ async function load() {
   if (!j) { $('#list').innerHTML = '<div class="empty">Could not load orders.</div>'; return; }
   showAuth(false);
   renderStore(j.store);
+  boardCap = Number(j.store && j.store.counterCap) || 0;
   boardOrders = j.orders || [];
   boardMembers = j.members || {};
   handleNewOrders(j.orders || []);

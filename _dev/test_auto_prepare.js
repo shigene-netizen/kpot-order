@@ -345,6 +345,38 @@ async function main() {
     check('and the ticket is real bytes', typeof d2jobs[0].bytes === 'string' && d2jobs[0].bytes.length > 100,
       d2jobs[0].bytes.length + ' base64 chars');
 
+    /* ---- a large dine-in tab (> $20) must be paid before it cooks ---------
+       Owner's decision (2026-12-10): over the $20 counter cap, a dine-in order
+       is a large unpaid tab — same no-show risk as pickup/delivery — so it is
+       held out of the kitchen until the money is confirmed, and paying at the
+       counter over the cap is refused outright. */
+    section('large dine-in tab (> $20) must be paid first');
+    const bigSub = round2(31.98);
+    const bigTax = round2(bigSub * 0.06);
+    const bigTot = round2(bigSub + bigTax);
+    const bigOver = {
+      items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 2, unit: 15.99, mods: [], addons: [], note: '' }],
+      subtotal: bigSub, tax: bigTax, total: bigTot
+    };
+
+    const dBig = 'KP-AO-DINE-BIG-' + TOKEN;
+    const rBig = await jpost(BASE, '/api/orders', mkOrder(dBig, Object.assign({
+      orderType: 'dinein', table: '8', payMethod: 'stripe', paymentStatus: 'pending'
+    }, bigOver)));
+    check('a $' + bigTot.toFixed(2) + ' dine-in order is accepted but NOT auto-cooked while unpaid',
+      rBig.j && rBig.j.status === 'received', JSON.stringify(rBig.j));
+
+    const dBigC = 'KP-AO-DINE-BIGC-' + TOKEN;
+    const rBigC = await jpost(BASE, '/api/orders', mkOrder(dBigC, Object.assign({
+      orderType: 'dinein', table: '8', payMethod: 'counter', paymentStatus: 'counter'
+    }, bigOver)));
+    check('paying at the counter over $20 is refused (counter_over_cap)',
+      rBigC.status === 400 && rBigC.j && rBigC.j.error === 'counter_over_cap', JSON.stringify(rBigC.j));
+
+    const payBig = await jpatch(BASE, '/api/orders/' + encodeURIComponent(dBig), { paymentStatus: 'paid' }, admin);
+    check('once the large tab is paid it goes to the kitchen',
+      payBig.status === 200 && payBig.j && payBig.j.status === 'preparing', JSON.stringify(payBig.j));
+
     const p2 = 'KP-AO-PICK-WAIT-' + TOKEN;
     const r4 = await jpost(BASE, '/api/orders', mkOrder(p2));
     check('a pickup order still waits for its money', r4.j && r4.j.status === 'received', JSON.stringify(r4.j));

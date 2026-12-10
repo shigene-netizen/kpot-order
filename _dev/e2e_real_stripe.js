@@ -322,7 +322,7 @@ async function main() {
   await cdp.send('Page.enable');
 
   /* Seed a small cart on every new document of OUR origin only. One bowl is
-     $16.95 — under the $30 counter ceiling, so the default-online behaviour
+     $16.95 — under the $20 counter ceiling, so the default-online behaviour
      is what we are testing, not the ceiling.
 
      CRITICAL: skip the seed on a payment-return URL. This script runs on

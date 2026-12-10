@@ -16,7 +16,9 @@
  *
  *   2. THE KITCHEN ARM (kitchenHold). Whatever the pay method, an order whose
  *      payment is not confirmed cannot reach 'preparing' — not by the kitchen
- *      automation, not by a staff tap. Dine-in is exempt.
+ *      automation, not by a staff tap. Dine-in is exempt ONLY up to the
+ *      table-tab cap ($20); over it, a large unpaid tab is held too
+ *      (owner's decision, 2026-12-10).
  *
  * Getting this wrong is expensive in both directions:
  *   - too permissive → unpaid pickup/delivery food is cooked and never
@@ -51,9 +53,16 @@ function grab(name) {
    isPaidStatus ever stops counting 'paid', this suite goes red. */
 const L = require(path.join(ROOT, 'customers.js'));
 
-const ctx = { console, L };
+/* kitchenHold() also asks counterMaxTotal() for the dine-in table-tab ceiling,
+   which reads ASSETS.CONFIG.payment.counter.maxTotal. Provide the shipped cap
+   ($20) so the lifted functions see the same number the server does. */
+const ctx = {
+  console, L,
+  ASSETS: { CONFIG: { payment: { counter: { maxTotal: 20 } } } }
+};
 vm.createContext(ctx);
 vm.runInContext(
+  grab('counterMaxTotal') + '\n' +
   grab('counterChannelVerdict') + '\n' +
   grab('kitchenHold') + '\n' +
   'this.cv = (payMethod, orderType, extra) => counterChannelVerdict(payMethod, orderType, extra);\n' +
@@ -203,13 +212,22 @@ check('delivery paid → allowed',
 check('$0.00 credit-covered pickup, verified → allowed (nothing is owed)',
   kh(ord(0, 'verified')), false);
 
-/* --- dine-in is exempt ---------------------------------------------------- */
-/* Not a loophole: the guest is at a table, in the building, with staff
-   walking past, and the tab is settled at the end by design. */
-check('dine-in $100 counter → allowed',
-  kh(ord(100, 'counter', 'dinein')), false);
-check('dine-in $100 pending → allowed',
-  kh(ord(100, 'pending', 'dinein')), false);
+/* --- dine-in: a small tab is exempt, a large one must prepay ------------- */
+/* The guest is at a table and the tab is the design — but only up to the
+   counter cap ($20). Over it, a large unpaid tab is the same no-show risk as
+   pickup/delivery, so it is held until the money is confirmed (2026-12-10). */
+check('dine-in $16.95 counter → allowed (small tab, under the $20 cap)',
+  kh(ord(16.95, 'counter', 'dinein')), false);
+check('dine-in $20 counter → allowed (exactly at the cap, not over it)',
+  kh(ord(20, 'counter', 'dinein')), false);
+check('dine-in $100 counter → BLOCKED (over the $20 cap, unpaid)',
+  kh(ord(100, 'counter', 'dinein')), true, 'unpaid_before_kitchen');
+check('dine-in $100 pending → BLOCKED (over the cap, unpaid)',
+  kh(ord(100, 'pending', 'dinein')), true, 'unpaid_before_kitchen');
+check('dine-in $100 paid → allowed (over the cap but the money is in)',
+  kh(ord(100, 'paid', 'dinein')), false);
+check('dine-in $100 verified → allowed (over the cap, Stripe confirmed)',
+  kh(ord(100, 'verified', 'dinein')), false);
 
 /* --- an unknown order type fails CLOSED ----------------------------------- */
 check('unrecognised order type, unpaid → BLOCKED (fail closed)',

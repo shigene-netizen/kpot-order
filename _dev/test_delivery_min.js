@@ -97,7 +97,7 @@ checkShort('delivery $9.99 → short is exactly $0.01',
 
 /* --- at and above the floor: allowed -------------------------------------- */
 /* The floor is a floor, not a wall — exactly at $10 clears it, the same way
-   exactly at $30 clears the counter ceiling. */
+   exactly at $20 clears the counter ceiling. */
 check('delivery $10.00 EXACTLY at the floor → allowed',
   verdict(10, 'delivery', min10), false);
 check('delivery $10.01 one cent over → allowed',

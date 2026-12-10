@@ -380,10 +380,10 @@ async function main() {
         .find((x) => /Subtotal/.test((x.querySelector('span') || {}).textContent || ''));
       return r ? (r.querySelector('b') || {}).textContent : null;
     })()`);
-    /* The counter ceiling is $30, so a single side must be well under it —
+    /* The counter ceiling is $20, so a single side must be well under it —
        otherwise the checks below would be measuring the ceiling, not the
        channel rule, and would fail for the wrong reason. */
-    check('the pickup cart is under the $30 counter ceiling', !!sub, 'subtotal=' + sub);
+    check('the pickup cart is under the $20 counter ceiling', !!sub, 'subtotal=' + sub);
 
     const pRow = await cdp.evalJs(deliveryRow('#checkoutTotals'));
     check('no Delivery line in the checkout on a pickup order',
