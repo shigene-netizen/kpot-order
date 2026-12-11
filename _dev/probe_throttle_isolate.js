@@ -62,21 +62,31 @@ const post = (route, body) => fetch(BASE + route, {
 }));
 
 const HOTPOT = { kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, mods: [], addons: [] };
-const priceBody = () => ({ orderType: 'pickup', items: [HOTPOT], tipAmount: 0 });
-/* A number with no wallet, so this order cannot disturb anyone's balance —
-   the same trick probe_loyalty.js uses for its forged-payment section. */
-const THROTTLE_PHONE = '';
-const orderFor = (no, total) => ({
+/* The customer block rides on the PRICE call too: the welcome discount is
+   resolved from the phone, so a price call without it quotes a different total
+   from the one the order gets. */
+const priceBody = () => ({
+  orderType: 'pickup', items: [HOTPOT], tipAmount: 0,
+  customer: { name: 'Throttle Probe', phone: THROTTLE_PHONE, email: 'probe@example.com' }
+});
+/* A number with no wallet, so these orders cannot disturb anyone's balance —
+   the same trick probe_loyalty.js uses for its forged-payment section. Every
+   order below carries its own number, so each one is a first-time guest and
+   each one prices the same as the quote above (the welcome discount is a flat
+   amount, and a returning number would price $3 higher). */
+const THROTTLE_PHONE = '4045550177';
+const guestPhone = (n) => '4045550' + String(180 + n);
+const orderFor = (no, total, phone) => ({
   no: no,
   token: 'thr-' + no,
   /* DINE-IN: since 2026-10-22 pay-at-counter is refused on pickup and
      delivery, and these suites are about money/discounts, not channels. */
   orderType: 'dinein',
   table: '5',
-  customer: { name: 'Throttle Probe', phone: THROTTLE_PHONE },
+  customer: { name: 'Throttle Probe', phone: phone || THROTTLE_PHONE, email: 'probe@example.com' },
   items: [HOTPOT],
   subtotal: 15.99, deliveryFee: 0, tax: 0.96, tip: 0, surcharge: 0,
-  total: total, payMethod: 'counter', paymentStatus: 'counter',
+  total: total, payMethod: 'stripe', paymentStatus: 'pending',
   paid: false, source: 'probe'
 });
 
@@ -104,6 +114,7 @@ const server = spawn(process.execPath, ['server.js'], {
   stdio: ['ignore', 'pipe', 'pipe']
 });
 let serverLog = '';
+let QUOTED = 0;
 server.stdout.on('data', (d) => { serverLog += d.toString(); });
 server.stderr.on('data', (d) => { serverLog += d.toString(); });
 
@@ -117,10 +128,14 @@ function waitForHealth(tries) {
 waitForHealth(80).then(() => {
   console.log('throttle isolation — ' + BASE + '\n');
 
-  /* The order goes FIRST, on an untouched counter, so the two results below
-     are directly comparable: same code path, same order, only the traffic
-     before it differs. */
-  return post('/api/orders', orderFor('KP-THR-1', 16.95));
+  /* One quote, then every order below uses it. The order goes FIRST, on an
+     untouched counter, so the two results below are directly comparable: same
+     code path, same order, only the traffic before it differs. */
+  return post('/api/price', priceBody()).then((q) => {
+    if (q.status !== 200 || !q.j) throw new Error('could not quote the cart: ' + JSON.stringify(q.j));
+    QUOTED = q.j.total;
+    return post('/api/orders', orderFor('KP-THR-1', QUOTED, guestPhone(1)));
+  });
 }).then((r) => {
   check('an order is accepted on a fresh counter',
     r.status === 200 && r.j && r.j.ok === true,
@@ -140,7 +155,7 @@ waitForHealth(80).then(() => {
   /* THE POINT: the order must still work. Before the namespacing this came
      back 429 "too many orders" — the guest had paid nothing and touched no
      order endpoint, but the shared counter said they had had enough. */
-  return post('/api/orders', orderFor('KP-THR-2', 16.95));
+  return post('/api/orders', orderFor('KP-THR-2', QUOTED, guestPhone(2)));
 }).then((r) => {
   check('and the ORDER still goes through, on its own budget',
     r.status === 200 && r.j && r.j.ok === true,
@@ -169,7 +184,7 @@ waitForHealth(80).then(() => {
     limited > 0, '429s=' + limited + ' of ' + priced.length);
 
   const burst = [];
-  for (let i = 0; i < 40; i++) burst.push(post('/api/orders', orderFor('KP-THR-3', 16.95)));
+  for (let i = 0; i < 40; i++) burst.push(post('/api/orders', orderFor('KP-THR-3-' + i, QUOTED, guestPhone(30 + i))));
   return Promise.all(burst);
 }).then((r2) => {
   const limited = r2.filter((r) => r.status === 429).length;

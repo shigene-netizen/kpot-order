@@ -76,10 +76,10 @@ function order(over) {
     id: 'KP-1234',
     orderType: 'pickup',
     at: '2026-10-07T16:02:00.000Z',
-    customer: { name: 'Print Probe', phone: '4045550142', when: 'ASAP', notes: 'no chopsticks' },
+    customer: { name: 'Print Probe', phone: '4045550142', email: 'probe@example.com', when: 'ASAP', notes: 'no chopsticks' },
     lines: [{ name: 'Build Your Own Bowl', qty: 2, unit: 15.99, desc: 'Broth: Japanese Miso \u00B7 Protein: Beef \u00B7 Spicy: Medium' }],
     subtotal: 31.98, tax: 1.92, tip: 0, total: 33.90,
-    payMethod: 'counter', paymentStatus: 'counter'
+    payMethod: 'stripe', paymentStatus: 'pending'
   }, over || {});
 }
 
@@ -132,12 +132,16 @@ check('a paid order says DO NOT COLLECT', !!lineFor(rPaid, 'PAID - DO NOT COLLEC
 check('a paid order never says COLLECT $', !rPaid.lines.some((l) => /COLLECT \$/.test(l.text)));
 
 const rUnpaid = replay(P.renderKitchenTicket(order(), { paper: '80' }));
-check('a counter order shouts UNPAID', !!lineFor(rUnpaid, '*** UNPAID ***'));
+check('an unpaid order shouts UNPAID', !!lineFor(rUnpaid, '*** UNPAID ***'));
 const collect = lineFor(rUnpaid, 'COLLECT');
 eq('and names the exact amount to collect', collect && collect.text.trim(), 'COLLECT $33.90');
 
+/* There is one unpaid branch now (2026-12-10): the counter is retired, so an
+   online order that is somehow not paid gets the same loud treatment and the
+   same amount. Two branches would mean two places to forget. */
 const rUnconf = replay(P.renderKitchenTicket(order({ paymentStatus: 'unverified', payMethod: 'stripe' }), { paper: '80' }));
-check('an unconfirmed online payment says so', !!lineFor(rUnconf, '*** PAYMENT NOT CONFIRMED ***'));
+check('an unconfirmed online payment says UNPAID too', !!lineFor(rUnconf, '*** UNPAID ***'));
+check('…and names what to collect as well', !!lineFor(rUnconf, 'COLLECT $33.90'));
 check('an unconfirmed payment is not labelled PAID', !lineFor(rUnconf, 'PAID - DO NOT COLLECT'));
 
 /* ---- a discount on the ticket ----
@@ -218,7 +222,7 @@ assertStyles('every line renders with exactly the style its op asked for (58mm)'
 assertStyles('no style leak with a paid order', order({ paymentStatus: 'verified', payMethod: 'stripe' }), '80');
 assertStyles('no style leak with an unconfirmed payment', order({ paymentStatus: 'unverified', payMethod: 'stripe' }), '80');
 assertStyles('no style leak with a note and several items', order({
-  customer: { name: 'A', phone: '1', when: 'ASAP', notes: 'a fairly long note that must wrap across more than one line on the paper' },
+  customer: { name: 'A', phone: '1', email: 'probe@example.com', when: 'ASAP', notes: 'a fairly long note that must wrap across more than one line on the paper' },
   lines: [
     { name: 'Short', qty: 1, desc: 'a \u00B7 b' },
     { name: 'A Very Long Item Name That Cannot Possibly Fit Double Width', qty: 12, desc: '' }
@@ -307,7 +311,7 @@ check('a feed is emitted before the cut', P.renderKitchenTicket(order(), {}).inc
 /* ---- ASCII safety on the wire ---- */
 console.log('\nwire safety');
 const dirty = order({
-  customer: { name: 'Jos\u00E9 \u{1F600}', phone: '404', when: 'ASAP', notes: 'extra \u201Cspicy\u201D \u2014 please' },
+  customer: { name: 'Jos\u00E9 \u{1F600}', phone: '404', email: 'probe@example.com', when: 'ASAP', notes: 'extra \u201Cspicy\u201D \u2014 please' },
   lines: [{ name: 'Bowl \u{1F35C}\u2122', qty: 1, desc: 'Broth: Miso \u00B7 Size: L\u00D7' }]
 });
 const dirtyBuf = P.renderKitchenTicket(dirty, { paper: '80' });

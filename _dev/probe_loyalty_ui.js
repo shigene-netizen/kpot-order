@@ -148,7 +148,7 @@ function connectCdp(wsUrl) {
    arrives in on a phone they have never ordered from, and the panel has to
    stay locked until they prove the number is theirs. */
 const guest = (phone, name, points, lifetime, settled, coupons) => ({
-  phone: phone,
+  phone: phone, email: 'probe@example.com',
   name: name,
   email: '',
   points: points,
@@ -377,7 +377,7 @@ async function main() {
       at: new Date(Date.now() - 86400000).toISOString(),
       status: 'collected',
       orderType: 'dinein',
-      customer: { name: 'Bob Smith', phone: '(678) 335-5388' },
+      customer: { name: 'Bob Smith', phone: '(678) 335-5388' , email: 'probe@example.com'},
       total: 16.95,
       paymentStatus: 'paid'
     }, {
@@ -385,7 +385,7 @@ async function main() {
       at: new Date(Date.now() - 86400000).toISOString(),
       status: 'collected',
       orderType: 'dinein',
-      customer: { name: 'Carol Jones', phone: '(678) 335-5399' },
+      customer: { name: 'Carol Jones', phone: '(678) 335-5399' , email: 'probe@example.com'},
       total: 16.95,
       paymentStatus: 'paid'
     }], null, 2));

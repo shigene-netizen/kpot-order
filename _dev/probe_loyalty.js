@@ -77,7 +77,7 @@ const orderFor = (no, total, loyalty, extra) => Object.assign({
      delivery, and these suites are about money/discounts, not channels. */
   orderType: 'dinein',
   table: '5',
-  customer: { name: 'Bob Smith', phone: '(678) 335-5388' },
+  customer: { name: 'Bob Smith', phone: '(678) 335-5388', email: 'probe@example.com' },
   items: [HOTPOT],
   subtotal: 15.99,
   deliveryFee: 0,
@@ -85,8 +85,8 @@ const orderFor = (no, total, loyalty, extra) => Object.assign({
   tip: 0,
   surcharge: 0,
   total: total,
-  payMethod: 'counter',
-  paymentStatus: 'counter',
+  payMethod: 'stripe',
+  paymentStatus: 'pending',
   paid: false,
   source: 'probe'
 }, extra || {}, loyalty ? { loyalty: loyalty } : {});
@@ -141,10 +141,10 @@ const warmOrder = (id, phone) => ({
   at: new Date(Date.now() - 86400000).toISOString(),
   status: 'received',
   orderType: 'dinein',
-  customer: { name: 'Warm Up', phone: phone },
+  customer: { name: 'Warm Up', phone: phone , email: 'probe@example.com'},
   total: 16.95,
-  payMethod: 'counter',
-  paymentStatus: 'counter'
+  payMethod: 'stripe',
+  paymentStatus: 'pending'
 });
 fs.writeFileSync(path.join(SCRATCH, 'orders.local.json'), JSON.stringify([
   warmOrder('KP-LOY-WARM-A', '(678) 335-5388'),
@@ -224,13 +224,13 @@ waitForHealth(80).then(() => {
   check('a plain hot pot prices at $16.95 with $0.96 tax',
     r.j && r.j.total === 16.95 && r.j.tax === 0.96, JSON.stringify(r.j));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   check('points for an unknown phone are refused, not silently ignored',
     r.status === 409 && r.j && r.j.error === 'unknown_customer',
     'status=' + r.status + ' ' + JSON.stringify(r.j));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: '12', redeemPoints: true }));
+  return post('/api/price', priceBody([HOTPOT], { phone: '12', email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   /* 409, not 400: every discount-resolution failure on this endpoint — an
      unknown code, a used-up code, a reward that cannot apply — comes back 409
@@ -250,7 +250,7 @@ waitForHealth(80).then(() => {
   return post('/api/orders', orderFor('KP-LOY-FORGE', 16.95, null, {
     paymentStatus: 'verified',
     paid: true,
-    customer: { name: 'Cheater', phone: '4045550199' }
+    customer: { name: 'Cheater', phone: '4045550199', email: 'probe@example.com' }
   }));
 }).then((r) => {
   check('an order claiming to be paid is still accepted (the claim is just stored)',
@@ -337,7 +337,7 @@ waitForHealth(80).then(() => {
   /* $1.50 of rice: well under the line. */
   const total = r.j && r.j.total;
   return post('/api/orders', orderFor('KP-LOY-THRESH', total, null, {
-    customer: { name: 'Small Order', phone: '4045550666' },
+    customer: { name: 'Small Order', phone: '4045550666', email: 'probe@example.com' },
     items: [RICE],
     subtotal: 1.5,
     tax: Math.round((total - 1.5) * 100) / 100
@@ -373,7 +373,7 @@ waitForHealth(80).then(() => {
   /* Hand one out by hand. Redemption has to stay live for a reward the shop
      chooses to give, and this is the counter's own "make it right" tool. */
   return post('/api/customers/adjust',
-    { phone: PHONE, coupon: { value: 5, label: '$5 off — come back within 14 days', days: 14 }, note: 'probe grant' },
+    { phone: PHONE, email: 'probe@example.com', coupon: { value: 5, label: '$5 off — come back within 14 days', days: 14 }, note: 'probe grant' },
     adminH());
 }).then((r) => {
   check('staff can hand a guest a reward by hand',
@@ -426,7 +426,7 @@ waitForHealth(80).then(() => {
   const couponId = r.j && r.j.coupons && r.j.coupons[0] && r.j.coupons[0].id;
   check('the member holds a come-back coupon id', !!couponId, JSON.stringify(r.j && r.j.coupons));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, couponId: couponId }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', couponId: couponId }));
 }).then((r) => {
   check('the coupon takes $3 off the hot pot',
     r.j && r.j.discount === 3, JSON.stringify(r.j));
@@ -437,13 +437,13 @@ waitForHealth(80).then(() => {
     /come back/i.test(r.j && r.j.discountLabel), 'label=' + (r.j && r.j.discountLabel));
   check('and the source is loyalty', r.j && r.j.discountSource === 'loyalty');
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, couponId: 'cp_bogus' }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', couponId: 'cp_bogus' }));
 }).then((r) => {
   check('an unknown coupon id is refused',
     r.status === 409 && r.j && r.j.error === 'coupon_unavailable', 'status=' + r.status + ' ' + JSON.stringify(r.j));
 
   /* 15 points is below the 100-point block, so there is nothing to redeem. */
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   check('a balance under 100 points is refused as such',
     r.status === 409 && r.j && r.j.error === 'points_unavailable',
@@ -452,19 +452,19 @@ waitForHealth(80).then(() => {
     /15/.test(r.j && r.j.message), 'message=' + (r.j && r.j.message));
 
   /* Give them enough to redeem, then try it on an order under $5. */
-  return post('/api/customers/adjust', { phone: PHONE, delta: 135, note: 'probe top-up' }, adminH());
+  return post('/api/customers/adjust', { phone: PHONE, email: 'probe@example.com', delta: 135, note: 'probe top-up' }, adminH());
 }).then((r) => {
   check('staff can top a balance up', r.status === 200 && r.j && r.j.customer.points === 150,
     'status=' + r.status + ' ' + JSON.stringify(r.j));
 
-  return post('/api/price', priceBody([RICE], { phone: PHONE, redeemPoints: true }));
+  return post('/api/price', priceBody([RICE], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   check('150 points on a $1.50 order is refused as too small, NOT as "not enough points"',
     r.status === 409 && r.j && r.j.error === 'order_too_small',
     'status=' + r.status + ' ' + JSON.stringify(r.j));
   check('and explains the $10 floor', /\$10/.test(r.j && r.j.message), 'message=' + (r.j && r.j.message));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   check('the same 150 points on a $15.99 order redeem for $10',
     r.j && r.j.discount === 10, JSON.stringify(r.j));
@@ -479,7 +479,7 @@ waitForHealth(80).then(() => {
   check('a real discount code is in place', r.status === 200 && r.j && r.j.ok === true,
     'status=' + r.status + ' ' + JSON.stringify(r.j));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true }, 'FIVE'));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }, 'FIVE'));
 }).then((r) => {
   check('a discount code AND a reward together are refused',
     r.status === 409 && r.j && r.j.error === 'one_discount_only',
@@ -488,19 +488,19 @@ waitForHealth(80).then(() => {
   return member();
 }).then((r) => {
   const couponId = r.j && r.j.coupons && r.j.coupons[0] && r.j.coupons[0].id;
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true, couponId: couponId }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true, couponId: couponId }));
 }).then((r) => {
   check('points AND a coupon on one order are refused',
     r.status === 409 && r.j && r.j.error === 'one_reward_only',
     'status=' + r.status + ' ' + JSON.stringify(r.j));
 
   /* ---- placing an order that costs points ---- */
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, redeemPoints: true }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', redeemPoints: true }));
 }).then((r) => {
   const total = r.j && r.j.total;
   check('the points price is $6.35', total === 6.35, 'total=' + total);
 
-  return post('/api/orders', orderFor('KP-LOY-2', total, { phone: PHONE, redeemPoints: true, device: DEVICE }));
+  return post('/api/orders', orderFor('KP-LOY-2', total, { phone: PHONE, email: 'probe@example.com', redeemPoints: true, device: DEVICE }));
 }).then((r) => {
   check('an order priced with points is accepted',
     r.status === 200 && r.j && r.j.ok === true, 'status=' + r.status + ' ' + JSON.stringify(r.j));
@@ -586,16 +586,16 @@ waitForHealth(80).then(() => {
     });
 }).then(() => {
   /* ---- and the same for the writer ---- */
-  return post('/api/customers/adjust', { phone: PHONE, delta: 5 });
+  return post('/api/customers/adjust', { phone: PHONE, email: 'probe@example.com', delta: 5 });
 }).then((r) => {
   check('adjusting a balance needs the admin key', r.status === 401, 'status=' + r.status);
 
-  return post('/api/customers/adjust', { phone: '12', delta: 5 }, adminH());
+  return post('/api/customers/adjust', { phone: '12', email: 'probe@example.com', delta: 5 }, adminH());
 }).then((r) => {
   check('adjusting with a garbage phone is refused',
     r.status === 400 && r.j && r.j.error === 'bad_phone', 'status=' + r.status);
 
-  return post('/api/customers/adjust', { phone: PHONE, delta: -9999 }, adminH());
+  return post('/api/customers/adjust', { phone: PHONE, email: 'probe@example.com', delta: -9999 }, adminH());
 }).then((r) => {
   check('driving a balance negative is REFUSED, not clamped to zero',
     r.status === 400 && r.j && r.j.error === 'points_negative',
@@ -603,12 +603,12 @@ waitForHealth(80).then(() => {
   check('and says what they actually have',
     /150/.test(r.j && r.j.message), 'message=' + (r.j && r.j.message));
 
-  return post('/api/customers/adjust', { phone: PHONE, delta: 2.5 }, adminH());
+  return post('/api/customers/adjust', { phone: PHONE, email: 'probe@example.com', delta: 2.5 }, adminH());
 }).then((r) => {
   check('a fractional points change is refused',
     r.status === 400 && r.j && r.j.error === 'bad_delta', 'status=' + r.status);
 
-  return post('/api/customers/adjust', { phone: PHONE }, adminH());
+  return post('/api/customers/adjust', { phone: PHONE , email: 'probe@example.com'}, adminH());
 }).then((r) => {
   check('an adjust with nothing to do is refused',
     r.status === 400 && r.j && r.j.error === 'nothing_to_do', 'status=' + r.status);
@@ -622,7 +622,7 @@ waitForHealth(80).then(() => {
     'coupons=' + couponsBefore);
 
   return post('/api/customers/adjust',
-    { phone: PHONE, coupon: { value: 8, label: 'Goodwill', days: 30 }, note: 'probe' }, adminH());
+    { phone: PHONE, email: 'probe@example.com', coupon: { value: 8, label: 'Goodwill', days: 30 }, note: 'probe' }, adminH());
 }).then((r) => {
   /* Counted relative to what was already on the wallet, not against a number
      typed here: the come-back coupon now arrives with every settled order, so
@@ -652,12 +652,12 @@ waitForHealth(80).then(() => {
   couponId = held && held.id;
   check('the guest is holding a reward to spend', !!couponId, JSON.stringify(r.j.coupons));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, couponId: couponId }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', couponId: couponId }));
 }).then((p) => {
   const total = p.j && p.j.total;
   check('the reward prices the order down to $13.77', total === 13.77, 'total=' + total);
 
-  return post('/api/orders', orderFor('KP-LOY-7', total, { phone: PHONE, couponId: couponId, device: DEVICE }));
+  return post('/api/orders', orderFor('KP-LOY-7', total, { phone: PHONE, email: 'probe@example.com', couponId: couponId, device: DEVICE }));
 }).then((r) => {
   check('an order may be placed against it',
     r.status === 200 && r.j && r.j.ok === true, 'status=' + r.status + ' ' + JSON.stringify(r.j));
@@ -668,13 +668,13 @@ waitForHealth(80).then(() => {
     !(r.j && r.j.coupons || []).some((c) => c.id === couponId),
     JSON.stringify(r.j && r.j.coupons));
 
-  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, couponId: couponId }));
+  return post('/api/price', priceBody([HOTPOT], { phone: PHONE, email: 'probe@example.com', couponId: couponId }));
 }).then((r) => {
   check('and the SAME coupon cannot price a second order',
     r.status === 409 && r.j && r.j.error === 'coupon_unavailable',
     'status=' + r.status + ' ' + JSON.stringify(r.j));
 
-  return post('/api/orders', orderFor('KP-LOY-8', 13.77, { phone: PHONE, couponId: couponId, device: DEVICE }));
+  return post('/api/orders', orderFor('KP-LOY-8', 13.77, { phone: PHONE, email: 'probe@example.com', couponId: couponId, device: DEVICE }));
 }).then((r) => {
   check('and no ORDER may be placed against it either',
     r.status === 409 && r.j && r.j.error === 'coupon_unavailable',

@@ -154,7 +154,7 @@ function mkOrder(id, over) {
     payMethod: 'stripe',
     paymentStatus: 'pending',
     paid: false,
-    customer: { name: 'Recheck Probe', phone: '', when: 'ASAP' },
+    customer: { name: 'Recheck Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP' },
     items: [{ name: 'Hot Pot To Go', qty: 1, unit: 15.99, mods: [], addons: [] }],
     subtotal: 15.99, deliveryFee: 0, tax: 0.96, tip: 0, surcharge: 0, total: 16.95,
     source: 'recheck-test'
@@ -215,7 +215,7 @@ async function main() {
     mkOrder('KP-RC-MULTI'),
     mkOrder('KP-RC-CANCELLED', { status: 'cancelled', paymentStatus: 'unpaid' }),
     mkOrder('KP-RC-LATE'),
-    mkOrder('KP-RC-COUNTER', { payMethod: 'counter', paymentStatus: 'counter' })
+    mkOrder('KP-RC-NONCARD', { payMethod: 'venmo', paymentStatus: 'unverified' })
   ], null, 2));
 
   fs.writeFileSync(SECRETS_FILE, JSON.stringify({
@@ -294,8 +294,8 @@ async function main() {
     check('an unknown order is 404', missing.status === 404,
       'status=' + missing.status + ' body=' + JSON.stringify(missing.j));
 
-    const counter = await jpost('/api/orders/KP-RC-COUNTER/recheck-payment', ADMIN_KEY);
-    check('a pay-at-counter order is refused as not-a-card-order',
+    const counter = await jpost('/api/orders/KP-RC-NONCARD/recheck-payment', ADMIN_KEY);
+    check('a non-card order (venmo) is refused as not-a-card-order',
       counter.status === 400 && counter.j && counter.j.error === 'not_a_card_order',
       'status=' + counter.status + ' body=' + JSON.stringify(counter.j));
 

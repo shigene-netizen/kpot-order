@@ -232,7 +232,7 @@ function mkOrder(id, over) {
     token: 'autoprep-' + TOKEN + '-' + seq,
     orderType: 'pickup',
     table: '',
-    customer: { name: 'Auto Prepare', phone: '4045550142', when: 'ASAP', notes: '' },
+    customer: { name: 'Auto Prepare', phone: '4045550142', email: 'autoprepare@example.com', when: 'ASAP', notes: '' },
     items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, unit, mods: [], addons: [], note: '' }],
     subtotal, deliveryFee: 0, tax, tip: 0, surcharge: 0,
     total: round2(subtotal + tax),
@@ -311,7 +311,7 @@ async function main() {
     /* ---- switch OFF: nothing moves by itself ---------------------------- */
     section('switch OFF (default)');
     const d1 = 'KP-AO-DINE-OFF-' + TOKEN;
-    const r1 = await jpost(BASE, '/api/orders', mkOrder(d1, { orderType: 'dinein', table: '7', payMethod: 'counter', paymentStatus: 'counter' }));
+    const r1 = await jpost(BASE, '/api/orders', mkOrder(d1, { orderType: 'dinein', table: '7', payMethod: 'stripe', paymentStatus: 'pending' }));
     check('a dine-in order is recorded, not cooked', r1.status === 200 && r1.j && r1.j.status === 'received', JSON.stringify(r1.j));
     check('and no ticket was queued', readJobs().length === 0, 'jobs=' + readJobs().length);
 
@@ -336,21 +336,26 @@ async function main() {
       try { return JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')).autoPrepare === true; } catch (e) { return false; }
     })(), STORE_FILE);
 
+    /* Dine-in used to arrive already cooking, because a table tab needed no
+       payment. Since 2026-12-10 pay-at-the-counter is gone, so dine-in is
+       like every other channel: it waits for the money, and the money is what
+       moves it. Same switch, same automation, different trigger. */
     const d2 = 'KP-AO-DINE-ON-' + TOKEN;
-    const r3 = await jpost(BASE, '/api/orders', mkOrder(d2, { orderType: 'dinein', table: '9', payMethod: 'counter', paymentStatus: 'counter' }));
-    check('a dine-in order arrives already cooking', r3.j && r3.j.status === 'preparing', JSON.stringify(r3.j));
-    check('the guest-facing status says so too', (await orderAt(BASE, d2) || {}).status === 'preparing');
+    const r3 = await jpost(BASE, '/api/orders', mkOrder(d2, { orderType: 'dinein', table: '9', payMethod: 'stripe', paymentStatus: 'pending' }));
+    check('a dine-in order is accepted but NOT cooked while unpaid', r3.j && r3.j.status === 'received', JSON.stringify(r3.j));
+    check('the guest-facing status says so too', (await orderAt(BASE, d2) || {}).status === 'received');
+    const payD2 = await jpatch(BASE, '/api/orders/' + encodeURIComponent(d2), { paymentStatus: 'paid' }, admin);
+    check('once the money is confirmed the automation cooks it', payD2.j && payD2.j.status === 'preparing', JSON.stringify(payD2.j));
     const d2jobs = await jobsWait(d2, 1);
     check('exactly one ticket was queued for it', d2jobs.length === 1 && d2jobs[0].kind === 'kitchen', JSON.stringify(d2jobs.map((j) => j.id)));
     check('and the ticket is real bytes', typeof d2jobs[0].bytes === 'string' && d2jobs[0].bytes.length > 100,
       d2jobs[0].bytes.length + ' base64 chars');
 
-    /* ---- a large dine-in tab (> $20) must be paid before it cooks ---------
-       Owner's decision (2026-12-10): over the $20 counter cap, a dine-in order
-       is a large unpaid tab — same no-show risk as pickup/delivery — so it is
-       held out of the kitchen until the money is confirmed, and paying at the
-       counter over the cap is refused outright. */
-    section('large dine-in tab (> $20) must be paid first');
+    /* ---- the dine-in TAB is retired (2026-12-10) --------------------------
+       Two halves, and the probe needs both: paying at the counter is refused
+       on dine-in now, and a large unpaid tab that arrives as an online order
+       is held out of the kitchen until the money is confirmed. */
+    section('dine-in can no longer run a tab');
     const bigSub = round2(31.98);
     const bigTax = round2(bigSub * 0.06);
     const bigTot = round2(bigSub + bigTax);
@@ -359,19 +364,21 @@ async function main() {
       subtotal: bigSub, tax: bigTax, total: bigTot
     };
 
+    const dBigC = 'KP-AO-DINE-BIGC-' + TOKEN;
+    const rBigC = await jpost(BASE, '/api/orders', mkOrder(dBigC, Object.assign({
+      orderType: 'dinein', table: '8', payMethod: 'counter', paymentStatus: 'counter'
+    }, bigOver)));
+    check('paying at the counter on DINE-IN is refused (counter_not_allowed)',
+      rBigC.status === 400 && rBigC.j && rBigC.j.error === 'counter_not_allowed', JSON.stringify(rBigC.j));
+    check('…and the refusal names the dine-in channel',
+      rBigC.j && rBigC.j.channel === 'dinein', 'channel=' + (rBigC.j && rBigC.j.channel));
+
     const dBig = 'KP-AO-DINE-BIG-' + TOKEN;
     const rBig = await jpost(BASE, '/api/orders', mkOrder(dBig, Object.assign({
       orderType: 'dinein', table: '8', payMethod: 'stripe', paymentStatus: 'pending'
     }, bigOver)));
     check('a $' + bigTot.toFixed(2) + ' dine-in order is accepted but NOT auto-cooked while unpaid',
       rBig.j && rBig.j.status === 'received', JSON.stringify(rBig.j));
-
-    const dBigC = 'KP-AO-DINE-BIGC-' + TOKEN;
-    const rBigC = await jpost(BASE, '/api/orders', mkOrder(dBigC, Object.assign({
-      orderType: 'dinein', table: '8', payMethod: 'counter', paymentStatus: 'counter'
-    }, bigOver)));
-    check('paying at the counter over $20 is refused (counter_over_cap)',
-      rBigC.status === 400 && rBigC.j && rBigC.j.error === 'counter_over_cap', JSON.stringify(rBigC.j));
 
     const payBig = await jpatch(BASE, '/api/orders/' + encodeURIComponent(dBig), { paymentStatus: 'paid' }, admin);
     check('once the large tab is paid it goes to the kitchen',
@@ -552,8 +559,10 @@ async function main() {
     srv2 = await bootHealthy(PORT2);
     check('the switch is still on after a restart', /auto-prepare on/.test(srv2.log), srv2.log.split('\n').filter((l) => /store status loaded/.test(l)).join(''));
     const d3 = 'KP-AO-DINE-RESTART-' + TOKEN;
-    const r7 = await jpost(BASE2, '/api/orders', mkOrder(d3, { orderType: 'dinein', table: '3', payMethod: 'counter', paymentStatus: 'counter' }));
-    check('and a dine-in order still auto-cooks on the new process', r7.j && r7.j.status === 'preparing', JSON.stringify(r7.j));
+    const r7 = await jpost(BASE2, '/api/orders', mkOrder(d3, { orderType: 'dinein', table: '3', payMethod: 'stripe', paymentStatus: 'pending' }));
+    check('and a dine-in order still waits for its money on the new process', r7.j && r7.j.status === 'received', JSON.stringify(r7.j));
+    const payD3 = await jpatch(BASE2, '/api/orders/' + encodeURIComponent(d3), { paymentStatus: 'paid' }, admin);
+    check('…and the automation still cooks it once paid', payD3.j && payD3.j.status === 'preparing', JSON.stringify(payD3.j));
     await jobsWait(d3, 1);
 
     /* ---- switch OFF again ---------------------------------------------- */
@@ -562,7 +571,7 @@ async function main() {
     check('the owner can turn it off', off.status === 200 && off.j && off.j.autoPrepare === false, JSON.stringify(off.j));
 
     const d4 = 'KP-AO-DINE-OFF2-' + TOKEN;
-    const r8 = await jpost(BASE, '/api/orders', mkOrder(d4, { orderType: 'dinein', table: '4', payMethod: 'counter', paymentStatus: 'counter' }));
+    const r8 = await jpost(BASE, '/api/orders', mkOrder(d4, { orderType: 'dinein', table: '4', payMethod: 'stripe', paymentStatus: 'pending' }));
     check('a dine-in order waits for a human again', r8.j && r8.j.status === 'received', JSON.stringify(r8.j));
 
     const p8 = 'KP-AO-PICK-OFF2-' + TOKEN;
@@ -578,7 +587,7 @@ async function main() {
     srv2 = await bootHealthy(PORT2);
     check('OFF survives a restart as well', !/auto-prepare on/.test(srv2.log));
     const d5 = 'KP-AO-DINE-OFF3-' + TOKEN;
-    const r9 = await jpost(BASE2, '/api/orders', mkOrder(d5, { orderType: 'dinein', table: '5', payMethod: 'counter', paymentStatus: 'counter' }));
+    const r9 = await jpost(BASE2, '/api/orders', mkOrder(d5, { orderType: 'dinein', table: '5', payMethod: 'stripe', paymentStatus: 'pending' }));
     check('and nothing cooks by itself after that restart', r9.j && r9.j.status === 'received', JSON.stringify(r9.j));
   } finally {
     await cleanup();

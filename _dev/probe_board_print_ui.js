@@ -142,18 +142,49 @@ const jpatch = (p, body, headers) => fetch(BASE + p, {
   body: JSON.stringify(body)
 }).then((r) => r.json().catch(() => null).then((j) => ({ status: r.status, j })));
 
-function makeOrder(token) {
-  const unit = 15.99, subtotal = unit, tax = Math.round(subtotal * 0.06 * 100) / 100;
+/* One bowl, priced by the SERVER. The welcome discount is resolved from the
+   phone, so a locally computed total is refused for total_mismatch — and since
+   2026-12-10 nothing cooks before it is paid, so every order that is meant to
+   reach the printer is collected first (see paidOrder below). */
+async function quote() {
+  return fetch(BASE + '/api/price', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      orderType: 'dinein',
+      items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, mods: [], addons: [] }],
+      tipAmount: 0,
+      customer: { name: 'Board UI', phone: '4045550100', email: 'probe@example.com' }
+    })
+  }).then((r) => r.json());
+}
+
+function makeOrder(token, priced) {
+  const unit = 15.99;
+  const subtotal = priced ? priced.subtotal : unit;
+  const tax = priced ? priced.tax : Math.round(subtotal * 0.06 * 100) / 100;
   return {
     no: 'KP-UI-' + token, orderNo: 'KP-UI-' + token, token: 'ui-' + token,
     /* DINE-IN: pay-at-counter is refused on pickup since 2026-10-22, and
        this probe is about the board's print buttons, not channels. */
     orderType: 'dinein', table: '4',
-    customer: { name: 'Board UI', phone: '', when: 'ASAP', notes: '' },
+    customer: { name: 'Board UI', phone: '4045550100', email: 'probe@example.com', when: 'ASAP', notes: '' },
     items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, unit, mods: [], addons: [], note: '' }],
-    subtotal, deliveryFee: 0, tax, tip: 0, surcharge: 0, total: Math.round((subtotal + tax) * 100) / 100,
-    payMethod: 'counter', paymentStatus: 'counter', paid: false, source: 'board-ui-probe'
+    subtotal, deliveryFee: 0, tax, tip: 0, surcharge: 0,
+    total: priced ? priced.total : Math.round((subtotal + tax) * 100) / 100,
+    payMethod: 'stripe', paymentStatus: 'pending', paid: false, source: 'board-ui-probe'
   };
+}
+
+/* Create an order the server will let into the kitchen: priced by the server,
+   then Collected (staff take the cash), then PREPARING. */
+async function paidOrder(token) {
+  const created = await jpost('/api/orders', makeOrder(token, await quote()));
+  const id = created.j && created.j.id;
+  if (id) {
+    await jpatch('/api/orders/' + encodeURIComponent(id), { paymentStatus: 'paid' },
+      { 'X-Admin-Key': adminKey() });
+  }
+  return id;
 }
 
 /* --------------------------------------------------------------------------
@@ -272,9 +303,8 @@ async function main() {
 
     /* ---- an order is sent to the kitchen, with NO agent running --------- */
     const token = Date.now().toString(36);
-    const created = await jpost('/api/orders', makeOrder(token));
-    const orderNo = created.j && created.j.id;
-    check('order recorded', created.status === 200 && !!orderNo, 'id=' + orderNo);
+    const orderNo = await paidOrder(token);
+    check('order recorded', !!orderNo, 'id=' + orderNo);
 
     const patched = await jpatch('/api/orders/' + encodeURIComponent(orderNo), { status: 'preparing' },
       { 'X-Admin-Key': adminKey() });
@@ -404,7 +434,7 @@ async function main() {
     console.log('\n--- a card order whose payment was never confirmed ---');
     const rcToken = Date.now().toString(36) + 'rc';
     const rcNo = 'KP-UI-RC-' + rcToken;
-    const cardOrder = Object.assign(makeOrder(rcToken), {
+    const cardOrder = Object.assign(makeOrder(rcToken, await quote()), {
       no: rcNo, orderNo: rcNo, token: 'ui-rc-' + rcToken,
       payMethod: 'stripe', paymentStatus: 'pending'
     });
@@ -508,8 +538,7 @@ async function main() {
     await sleep(300);
     await printer.close();                  // switched off / came back on a new IP
 
-    const failCreated = await jpost('/api/orders', makeOrder(Date.now().toString(36) + 'f'));
-    const failNo = failCreated.j && failCreated.j.id;
+    const failNo = await paidOrder(Date.now().toString(36) + 'f');
     await jpatch('/api/orders/' + encodeURIComponent(failNo), { status: 'preparing' },
       { 'X-Admin-Key': adminKey() });
 
@@ -636,8 +665,7 @@ async function main() {
     await sleep(300);
     await printer.close();                  // unreachable again
 
-    const deadCreated = await jpost('/api/orders', makeOrder(Date.now().toString(36) + 'd'));
-    const deadNo = deadCreated.j && deadCreated.j.id;
+    const deadNo = await paidOrder(Date.now().toString(36) + 'd');
     await jpatch('/api/orders/' + encodeURIComponent(deadNo), { status: 'preparing' },
       { 'X-Admin-Key': adminKey() });
 

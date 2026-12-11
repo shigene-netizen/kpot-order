@@ -233,31 +233,24 @@ const CONFIG = {
      ---------------------------------------------------------------------- */
   payment: {
     counter: {
+      /* Listed so the guest sees WHY it is not available, but it can never be
+         chosen: server.js's counterChannelVerdict() refuses payMethod
+         'counter' on every channel, and the page renders the card disabled
+         with the reason. Owner's decision (2026-12-10, final): pay at the
+         counter is no longer accepted at all — every order is paid before the
+         kitchen starts.
+
+         That retired two earlier rules the same day. Pay-at-counter used to be
+         dine-in only, with a $20 ceiling on how large a table tab could get.
+         With no tab allowed at any size, a ceiling on tab size has no subject,
+         so `maxTotal` is gone: there is nothing left to tune here.
+
+         Cash still works in the shop — staff take it and tap 💵 Collected,
+         which releases the order to the kitchen. What is gone is the
+         guest-facing option to have food cooked on the promise of payment. */
       enabled: true,
       n: 'Pay at Counter',
-      d: 'Cash or card at the table',
-
-      /* ---- Pay at the counter is a DINE-IN method -----------------------
-         Owner's decision (2026-10-22, final): pickup and delivery orders
-         must ALWAYS be paid before the kitchen sees them, so the counter is
-         not offered on either. A pickup guest is not in the building — there
-         is no table to walk past and nobody to collect from when the food is
-         ready — and a delivery leaves the building entirely. Only a guest
-         sitting at a table may run a tab.
-
-         This is enforced in server.js by counterChannelVerdict(), which is
-         unconditional: it does NOT relax when no online method is
-         configured. A shop without card processing simply cannot take
-         pickup/delivery orders until it has one — the honest outcome, and
-         the same rule delivery has always had.
-
-         The ceiling below still applies to the one channel that may pay at
-         the counter (dine-in): a very large table tab must still be
-         prepaid. Owner's decision (2026-12-10): that ceiling is now $20 —
-         a dine-in order over $20 must be paid before it is accepted (it
-         cannot run as a table tab), so it is forced through online payment
-         and is held out of the kitchen until the money is confirmed. */
-      maxTotal: 20
+      d: 'Not available — orders are paid online'
     },
 
     stripe: {
@@ -322,29 +315,26 @@ const CONFIG = {
     }
   },
 
-  /* ---- Pickup and delivery are prepaid — there is nothing to configure ---
-     The owner's rule (2026-10-22, final): every PICKUP and every DELIVERY
-     order must be PAID before it is sent to the kitchen, and pay-at-counter
-     is not accepted on either. A pickup guest is not in the building — there
-     is no table to walk past and nobody to collect from afterwards — so an
-     unpaid pickup order is food cooked for someone who may never arrive. A
-     delivery leaves the building entirely. Only a guest sitting at a table
-     may run a tab.
+  /* ---- Every order is prepaid — there is nothing to configure ------------
+     The owner's rule (2026-12-10, final): EVERY order, on every channel, must
+     be PAID before it is sent to the kitchen. Pay at the counter is no longer
+     accepted at all — the 2026-10-22 rule that allowed a dine-in tab was
+     retired by this one.
 
      Two arms enforce it, both in server.js, and neither has a threshold or a
      switch:
-       * pay-at-counter is refused on pickup and delivery at order creation
+       * pay-at-counter is refused at order creation, on every channel
          (counterChannelVerdict) — the guest pays online at checkout;
        * the order cannot reach 'preparing' until the money is confirmed
          (kitchenHold) — not by the kitchen automation, and not by a staff tap
          on PREPARING.
 
-     There is deliberately no `prepayOver` and no `allowCounter` any more: a
-     rule with a threshold is a rule that lets the expensive order through,
-     and a switch to turn it off is the switch somebody flips at 9pm when the
-     card terminal is down — exactly when it matters. The one number that
-     still exists, payment.counter.maxTotal below, is a TABLE-TAB ceiling,
-     because dine-in is the only channel left that can pay at the counter. */
+     There is deliberately no `prepayOver`, no `allowCounter` and — since
+     2026-12-10 — no `counter.maxTotal` either: a rule with a threshold is a
+     rule that lets the expensive order through, and a switch to turn it off is
+     the switch somebody flips at 9pm when the card terminal is down, exactly
+     when it matters. With no tab allowed at any size there is no size to cap,
+     so there is no number left in this file to get wrong. */
 
   /* ---- Where the order goes --------------------------------------------
      The order ticket is ALWAYS shown on screen (guest shows it at the counter).

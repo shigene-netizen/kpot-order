@@ -68,7 +68,7 @@ function priceFor(phone, couponCode) {
     items: [{ kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: UNIT, mods: [], addons: [], note: '' }],
     tipAmount: 0,
     couponCode: couponCode || '',
-    customer: { phone: phone || '' }
+    customer: { phone: phone || '' , email: 'probe@example.com'}
   };
 }
 
@@ -78,7 +78,7 @@ function orderFor(n, phone, total) {
     token: 'probe-fv-' + n,
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Probe', phone: phone || '', when: 'ASAP' },
+    customer: { name: 'Probe', phone: phone || '', email: 'probe@example.com', when: 'ASAP' },
     items: [{ kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: UNIT, mods: [], addons: [], note: '' }],
     subtotal: SUBTOTAL,
     deliveryFee: 0,
@@ -86,8 +86,8 @@ function orderFor(n, phone, total) {
     tip: 0,
     surcharge: 0,
     total: total,
-    payMethod: 'counter',
-    paymentStatus: 'counter',
+    payMethod: 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     couponCode: '',
     source: 'probe'

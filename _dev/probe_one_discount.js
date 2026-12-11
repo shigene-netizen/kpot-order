@@ -111,7 +111,7 @@ function priceBody(extra) {
     items: [ITEM],
     tipAmount: 0,
     couponCode: '',
-    customer: { phone: P_KNOWN }
+    customer: { phone: P_KNOWN , email: 'probe@example.com'}
   }, extra || {});
 }
 
@@ -119,9 +119,9 @@ const loyalty = (req) => Object.assign({ device: 'probe-device-token' }, req || 
 
 /* The three explicit wishes, alone and in combination. */
 const W_COUPON = { couponCode: COUPON };
-const W_POINTS = { loyalty: loyalty({ phone: P_KNOWN, redeemPoints: true }) };
+const W_POINTS = { loyalty: loyalty({ phone: P_KNOWN, email: 'probe@example.com', redeemPoints: true }) };
 const W_CREDIT = { creditCode: CREDIT_CODE };
-const W_MEMBER = { loyalty: loyalty({ phone: P_KNOWN, memberChoice: 'member_percent' }) };
+const W_MEMBER = { loyalty: loyalty({ phone: P_KNOWN, email: 'probe@example.com', memberChoice: 'member_percent' }) };
 
 /* Wishes are LAYERED, not replaced. Asking for points and the member perk is
    ONE loyalty request carrying two wishes — which is the inner guard's job
@@ -150,7 +150,7 @@ function orderFor(n, extra) {
        2026-10-22, and this suite is about rewards, not channels. */
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Matrix One', phone: '(770) 888-9999', when: 'ASAP' },
+    customer: { name: 'Matrix One', phone: '(770) 888-9999', email: 'probe@example.com', when: 'ASAP' },
     items: [ITEM],
     subtotal: SUBTOTAL,
     deliveryFee: 0,
@@ -158,8 +158,8 @@ function orderFor(n, extra) {
     tip: 0,
     surcharge: 0,
     total: FULL,
-    payMethod: 'counter',
-    paymentStatus: 'counter',
+    payMethod: 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     couponCode: '',
     source: 'probe'
@@ -185,7 +185,7 @@ function waitForHealth(tries) {
 /* fixtures, written before the server boots                                    */
 /* -------------------------------------------------------------------------- */
 const guest = (phone, name, points) => ({
-  phone: phone,
+  phone: phone, email: 'probe@example.com',
   name: name,
   email: '',
   points: points,
@@ -218,7 +218,7 @@ fs.writeFileSync(ORDERS_FILE, JSON.stringify([{
   at: new Date(Date.now() - 86400000).toISOString(),
   status: 'collected',
   orderType: 'dinein',
-  customer: { name: 'Matrix One', phone: '(770) 888-9999' },
+  customer: { name: 'Matrix One', phone: '(770) 888-9999' , email: 'probe@example.com'},
   total: FULL,
   paymentStatus: 'paid'
 }], null, 2));
@@ -297,7 +297,7 @@ waitForHealth(60)
       'discount=' + (r.j && r.j.discount) + ' source=' + (r.j && r.j.discountSource));
 
     /* And the automatic offer, on a number with no history at all. */
-    return post('/api/price', priceBody({ customer: { phone: P_NEW } }));
+    return post('/api/price', priceBody({ customer: { phone: P_NEW , email: 'probe@example.com'} }));
   })
   .then((r) => {
     check('the welcome offer alone is 10% and is tagged "welcome"',
@@ -366,13 +366,13 @@ waitForHealth(60)
        other two were not.) */
     section('3. the automatic welcome offer yields to an explicit choice');
 
-    return post('/api/price', priceBody(mix(W_CREDIT, { customer: { phone: P_NEW } })));
+    return post('/api/price', priceBody(mix(W_CREDIT, { customer: { phone: P_NEW , email: 'probe@example.com'} })));
   })
   .then((r) => {
     check('a first-timer with a store-credit code gets the CODE, no error  <- was never tested',
       r.status === 200 && r.j.discount === CREDIT_OFF && r.j.discountSource === 'credit' && !(r.j && r.j.error),
       'status=' + r.status + ' discount=' + (r.j && r.j.discount) + ' source=' + (r.j && r.j.discountSource));
-    return post('/api/price', priceBody(mix(W_POINTS, { customer: { phone: P_NEW } })));
+    return post('/api/price', priceBody(mix(W_POINTS, { customer: { phone: P_NEW , email: 'probe@example.com'} })));
   })
   .then((r) => {
     /* Defensive: in practice a guest holding points has already ordered, so
@@ -381,7 +381,7 @@ waitForHealth(60)
     check('a first-timer asking for points gets the POINTS, no error  <- was never tested',
       r.status === 200 && r.j.discount === POINTS_OFF && r.j.discountSource === 'loyalty' && !(r.j && r.j.error),
       'status=' + r.status + ' discount=' + (r.j && r.j.discount) + ' source=' + (r.j && r.j.discountSource));
-    return post('/api/price', priceBody(mix(W_MEMBER, { customer: { phone: P_NEW } })));
+    return post('/api/price', priceBody(mix(W_MEMBER, { customer: { phone: P_NEW , email: 'probe@example.com'} })));
   })
   .then((r) => {
     check('a first-timer asking for the member perk gets the PERK, no error  <- was never tested',
@@ -399,7 +399,7 @@ waitForHealth(60)
       return post('/api/orders', orderFor('MIX', {
         couponCode: COUPON,
         creditCode: CREDIT_CODE,
-        loyalty: loyalty({ phone: P_KNOWN, redeemPoints: true })
+        loyalty: loyalty({ phone: P_KNOWN, email: 'probe@example.com', redeemPoints: true })
       })).then((r) => ({ r: r, beforeCount: beforeCount }));
     });
   })

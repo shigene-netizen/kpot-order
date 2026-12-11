@@ -100,10 +100,13 @@ const jpatch = (p, body, headers) => jreq('PATCH', p, body, headers);
 const jget = (p, headers) => fetch(BASE + p, { headers: headers || {} })
   .then((r) => r.json().catch(() => null).then((j) => ({ status: r.status, j })));
 
-function makeOrder(token, payMethod) {
+function makeOrder(token, payMethod, priced) {
   const unit = 15.99;
-  const subtotal = round2(unit);
-  const tax = round2(subtotal * 0.06);
+  /* The money comes from the server's own quote when it is handed one: the
+     welcome discount applies to a first-time phone, so a locally computed
+     total is refused for total_mismatch. */
+  const subtotal = priced ? priced.subtotal : round2(unit);
+  const tax = priced ? priced.tax : round2(subtotal * 0.06);
   return {
     no: 'KP-PRINT-' + token,
     orderNo: 'KP-PRINT-' + token,
@@ -112,15 +115,32 @@ function makeOrder(token, payMethod) {
        delivery, and these suites are about money/printing, not channels. */
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Print Probe', phone: '', when: 'ASAP', notes: 'no chopsticks' },
+    customer: { name: 'Print Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP', notes: 'no chopsticks' },
     items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, unit, mods: ['Broth: Japanese Miso'], addons: [], note: '' }],
     subtotal, deliveryFee: 0, tax, tip: 0, surcharge: 0,
-    total: round2(subtotal + tax),
-    payMethod: payMethod || 'counter',
-    paymentStatus: payMethod === 'stripe' ? 'verified' : 'counter',
+    total: priced ? priced.total : round2(subtotal + tax),
+    payMethod: payMethod || 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     source: 'print-probe'
   };
+}
+
+/* An order the server will let into the kitchen: server-priced (the welcome
+   discount makes a locally computed total a total_mismatch) and already paid —
+   since 2026-12-10 nothing cooks before the money is in, so staff record the
+   cash first and only then tap PREPARING. */
+async function paidOrder(tag) {
+  const q = await jpost('/api/price', {
+    orderType: 'dinein',
+    items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, mods: ['Broth: Japanese Miso'], addons: [] }],
+    tipAmount: 0,
+    customer: { name: 'Print Probe', phone: '4045550100', email: 'probe@example.com' }
+  });
+  const created = await jpost('/api/orders', makeOrder(tag, 'stripe', q.j));
+  const id = created.j && created.j.id;
+  if (id) await jpatch('/api/orders/' + encodeURIComponent(id), { paymentStatus: 'paid' }, { 'X-Admin-Key': adminKey() });
+  return id;
 }
 
 /* ------------------------------------------------------------------- main */
@@ -203,7 +223,12 @@ async function main() {
 
     /* ---- 1. an order arrives ------------------------------------------- */
     const token = Date.now().toString(36);
-    const order = makeOrder(token, 'counter');
+    const quote = await jpost('/api/price', {
+      orderType: 'dinein', items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, mods: ['Broth: Japanese Miso'], addons: [] }],
+      tipAmount: 0,
+      customer: { name: 'Print Probe', phone: '4045550100', email: 'probe@example.com' }
+    });
+    const order = makeOrder(token, 'stripe', quote.j);
     const created = await jpost('/api/orders', order);
     const orderNo = created.j && created.j.id;
     check('order recorded', created.status === 200 && !!orderNo, 'id=' + orderNo);
@@ -229,6 +254,22 @@ async function main() {
     agent.stderr.on('data', (d) => { agentLog += d.toString(); });
 
     await sleep(1200);   // let the agent do its startup check
+
+    /* Cash at the counter: since 2026-12-10 no order is cooked before it is
+       paid, so staff record the money FIRST (💵 Collected) and only then tap
+       PREPARING. Tapping Preparing on an unpaid order is refused — that is the
+       kitchen hold, and probe_prepay_http.js owns that assertion. */
+    const collected = await jpatch('/api/orders/' + encodeURIComponent(orderNo), { paymentStatus: 'paid' },
+      { 'X-Admin-Key': adminKey() });
+    /* The PATCH response is a status view and does not echo the payment field,
+       so read the order back — asserting on the response would be a check that
+       can never fail. */
+    const afterCollect = await jget('/api/orders', { 'X-Admin-Key': adminKey() });
+    const collectedRow = (afterCollect.j && afterCollect.j.orders || []).find((x) => x.id === orderNo);
+    check('staff record the cash before cooking (Collected)',
+      collected.status === 200 && !!collectedRow && collectedRow.paymentStatus === 'paid',
+      'status=' + collected.status + ' ps=' + (collectedRow && collectedRow.paymentStatus));
+
     const patched = await jpatch('/api/orders/' + encodeURIComponent(orderNo), { status: 'preparing' },
       { 'X-Admin-Key': adminKey() });
     check('board moved the order to preparing',
@@ -241,9 +282,9 @@ async function main() {
     check('a ticket reached the printer', printer.received.length === 1, 'tickets=' + printer.received.length);
     check('the ticket names the order', text.includes(orderNo), text.split('\n').slice(0, 8).join(' / '));
     check('the ticket says the item', text.includes('Build Your Own Bowl'));
-    check('the ticket shouts UNPAID for a pay-at-counter order',
-      /UNPAID/.test(text) && /COLLECT \$16\.95/.test(text),
-      (text.match(/.*(UNPAID|COLLECT).*/g) || []).join(' | '));
+    check('the ticket says the money is in, so nobody collects twice',
+      /PAID - DO NOT COLLECT/.test(text) && !/UNPAID/.test(text),
+      (text.match(/.*(PAID|UNPAID|COLLECT).*/g) || []).join(' | '));
     check('the ticket carries the customer note', /no chopsticks/.test(text));
     check('the ticket is cut at the end', ticket.slice(-4).toString('hex') === '1d564200',
       'last bytes: ' + ticket.slice(-4).toString('hex'));
@@ -300,9 +341,7 @@ async function main() {
     agent.kill();
     await sleep(300);
     await printer.close();                     // "printer switched off"
-    const order2 = makeOrder(Date.now().toString(36), 'counter');
-    const c2 = await jpost('/api/orders', order2);
-    const no2 = c2.j && c2.j.id;
+    const no2 = await paidOrder(Date.now().toString(36));
     await jpatch('/api/orders/' + encodeURIComponent(no2), { status: 'preparing' }, { 'X-Admin-Key': adminKey() });
 
     agent = spawn(process.execPath, [path.join(ROOT, 'print-agent', 'agent.js')], {
@@ -356,9 +395,7 @@ async function main() {
     timeoutAgent.stdout.on('data', (d) => { timeoutLog += d.toString(); });
     timeoutAgent.stderr.on('data', (d) => { timeoutLog += d.toString(); });
 
-    const order3 = makeOrder(Date.now().toString(36) + 't', 'counter');
-    const c3 = await jpost('/api/orders', order3);
-    const no3 = c3.j && c3.j.id;
+    const no3 = await paidOrder(Date.now().toString(36) + 't');
     await jpatch('/api/orders/' + encodeURIComponent(no3), { status: 'preparing' },
       { 'X-Admin-Key': adminKey() });
 

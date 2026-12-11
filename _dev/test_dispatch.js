@@ -55,7 +55,7 @@ function order(no, extra) {
     paymentStatus: 'paid',
     payMethod: 'stripe',
     total: 16.95,
-    customer: { name: 'Alex Smith', phone: '(404) 555-0199', when: '1 NEAR Rd, Atlanta, GA 30339', notes: '' },
+    customer: { name: 'Alex Smith', phone: '(404) 555-0199', email: 'probe@example.com', when: '1 NEAR Rd, Atlanta, GA 30339', notes: '' },
     items: [{ name: 'Pick 2 Proteins Bowl', qty: 1 }],
     lines: [{ name: 'Pick 2 Proteins Bowl', qty: 1, unit: 15.99, desc: '' }]
   };
@@ -112,7 +112,7 @@ function main() {
     const lat = G.STORE.lat + miles / 69.0;
     return order(no, Object.assign({
       geo: { lat: lat, lon: G.STORE.lon, miles: miles, source: 'street' },
-      customer: { name: 'Alex', phone: '(404) 555-0100', when: no + ' Test Rd, Atlanta, GA 30339', notes: '' }
+      customer: { name: 'Alex', phone: '(404) 555-0100', email: 'probe@example.com', when: no + ' Test Rd, Atlanta, GA 30339', notes: '' }
     }, extra || {}));
   }
 
@@ -132,7 +132,7 @@ function main() {
   const mixed2 = D.sequenceDeliveries([
     atMiles('MEASURED', 1.5),
     order('NOWINDOW', { deliverySlot: '', deliverySlotLabel: '', scheduledFor: '' }),
-    order('NOMEASURE', { geo: null, customer: { name: 'B', phone: '(404) 555-0111', when: 'somewhere unknown', notes: '' } })
+    order('NOMEASURE', { geo: null, customer: { name: 'B', phone: '(404) 555-0111', email: 'probe@example.com', when: 'somewhere unknown', notes: '' } })
   ], OPTS);
   check('an order with no window is delivered last',
     ids(mixed2).split(' ').pop() === 'KP-NOWINDOW', ids(mixed2));
@@ -153,14 +153,14 @@ function main() {
     near(recomputed.miles, 1.0, 0.02) && recomputed.source === 'street', JSON.stringify(recomputed));
 
   const byZip = D.orderDistanceMi(order('Z', {
-    geo: null, customer: { name: 'C', phone: '(404) 555-0122', when: 'Somewhere in Marietta, GA 30060' }
+    geo: null, customer: { name: 'C', phone: '(404) 555-0122', email: 'probe@example.com', when: 'Somewhere in Marietta, GA 30060' }
   }));
   check('an older order with no stored point falls back to its ZIP centroid',
     byZip.miles !== null && near(byZip.miles, 6.24, 0.05) && byZip.source === 'zip',
     JSON.stringify(byZip));
 
   const nothing = D.orderDistanceMi(order('W', {
-    geo: null, customer: { name: 'D', phone: '(404) 555-0133', when: 'around here somewhere' }
+    geo: null, customer: { name: 'D', phone: '(404) 555-0133', email: 'probe@example.com', when: 'around here somewhere' }
   }));
   check('with nothing to measure, the answer is null (sorts last)', nothing.miles === null && nothing.source === null,
     JSON.stringify(nothing));
@@ -169,7 +169,7 @@ function main() {
   section('what the driver is handed');
 
   const entry = D.sequenceDeliveries([order('CARD', {
-    customer: { name: 'Alex Smith', phone: '(404) 555-0199', when: '2955 Cobb Pkwy SE, Suite 830, Atlanta, GA 30339', notes: 'Leave at the door' }
+    customer: { name: 'Alex Smith', phone: '(404) 555-0199', email: 'probe@example.com', when: '2955 Cobb Pkwy SE, Suite 830, Atlanta, GA 30339', notes: 'Leave at the door' }
   })], OPTS)[0];
   check('the address is on the entry', /Cobb Pkwy/.test(entry.address), entry.address);
   check('and taps open into Maps navigation',
@@ -185,7 +185,7 @@ function main() {
   check('an unpaid delivery is NOT marked paid',
     D.sequenceDeliveries([order('UNPAID', { paymentStatus: 'pending' })], OPTS)[0].paid === false);
 
-  const emptyAddr = D.sequenceDeliveries([order('NOADDR', { customer: { name: 'E', phone: '(404) 555-0144', when: '' } })], OPTS)[0];
+  const emptyAddr = D.sequenceDeliveries([order('NOADDR', { customer: { name: 'E', phone: '(404) 555-0144', email: 'probe@example.com', when: '' } })], OPTS)[0];
   check('an order with no address still gets a row, with no map link',
     emptyAddr.mapsUrl === '' && emptyAddr.miles === null, JSON.stringify(emptyAddr.mapsUrl));
 

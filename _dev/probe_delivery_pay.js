@@ -351,8 +351,8 @@ async function main() {
       'disabled=' + (counter && counter.disabled));
     check('and marked aria-disabled for screen readers',
       !!counter && counter.ariaDisabled === 'true', 'aria-disabled=' + (counter && counter.ariaDisabled));
-    check('the reason names DELIVERY, not the size of the order',
-      !!counter && /delivery/i.test(counter.sub || '') && /paid online/i.test(counter.sub || ''),
+    check('the reason is the universal one (paid online before we cook)',
+      !!counter && /paid online before we cook/i.test(counter.sub || ''),
       'sub=' + JSON.stringify(counter && counter.sub));
     check('the guest is NOT left selected on the refused option',
       chosen.length > 0 && chosen.indexOf('counter') === -1,
@@ -380,10 +380,7 @@ async function main() {
         .find((x) => /Subtotal/.test((x.querySelector('span') || {}).textContent || ''));
       return r ? (r.querySelector('b') || {}).textContent : null;
     })()`);
-    /* The counter ceiling is $20, so a single side must be well under it —
-       otherwise the checks below would be measuring the ceiling, not the
-       channel rule, and would fail for the wrong reason. */
-    check('the pickup cart is under the $20 counter ceiling', !!sub, 'subtotal=' + sub);
+    check('the pickup cart priced by the server', !!sub, 'subtotal=' + sub);
 
     const pRow = await cdp.evalJs(deliveryRow('#checkoutTotals'));
     check('no Delivery line in the checkout on a pickup order',
@@ -396,28 +393,33 @@ async function main() {
       !!pCounter && pCounter.disabled === true, JSON.stringify(pCounter));
     check('and the guest is moved off it', pChosen.indexOf('counter') === -1,
       'selected=' + JSON.stringify(pChosen));
-    check('with the PICKUP reason, not the delivery one',
-      !!pCounter && /pickup/i.test(pCounter.sub || '') && !/delivery/i.test(pCounter.sub || ''),
+    check('with the same universal reason, not a channel one',
+      !!pCounter && /paid online before we cook/i.test(pCounter.sub || ''),
       'sub=' + JSON.stringify(pCounter && pCounter.sub));
 
     /* ================================================================== */
-    section('a guest who CHOSE pay-at-counter, then switches to Delivery');
-    /* This is the case the auto-switch exists for, and the one the section
-       above cannot see: there the guest never picked a method, so the DEFAULT
-       (online) was already selected and a missing fallback would go unnoticed.
-       Dine-in is now the only channel where the counter can be chosen at all,
-       so the choice is made there and then the guest switches to Delivery.
-       The channel card is clicked while the checkout sheet is open — the
-       delegated handler re-runs openCheckout(), which is where the fallback
-       lives. */
+    section('the counter cannot be chosen on ANY channel (2026-12-10)');
+    /* This section used to prove the auto-switch: a guest who picked
+       pay-at-counter on dine-in and then switched to Delivery was moved off
+       it. Pay at the counter is gone, so the choice can no longer be made at
+       all — and THAT is what has to be true now, on every channel. If the
+       card ever became selectable again, this is the check that says so. */
     await cdp.evalJs(`document.querySelector('#otGrid .ot-card[data-ot="dinein"]').click()`);
     await cdp.waitFor(
-      `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.disabled === false); })()`,
-      10000, 'the counter card to be enabled on Dine-In');
-    await cdp.evalJs(`document.querySelector('[data-pay="counter"]').click()`);
+      `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.disabled === true); })()`,
+      10000, 'the counter card to stay disabled on Dine-In');
+
+    const dCards = await cdp.evalJs(PAY_CARDS);
+    const dCounter = (dCards || []).find((c) => c.pay === 'counter') || null;
+    check('on Dine-In the counter card is disabled too',
+      !!dCounter && dCounter.disabled === true, JSON.stringify(dCounter));
+
+    /* A tap must not select it either — some Android WebViews let a tap
+       through on a disabled button, and the handler is delegated. */
+    await cdp.evalJs(`(() => { const c = document.querySelector('[data-pay="counter"]'); if (c) c.click(); })()`);
     const choseCounter = await cdp.evalJs(
       `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.classList.contains('on')); })()`);
-    check('the guest can pick pay-at-counter while on Dine-In', choseCounter === true, 'on=' + choseCounter);
+    check('and tapping it does not select it', choseCounter === false, 'on=' + choseCounter);
 
     await cdp.evalJs(`document.querySelector('#otGrid .ot-card[data-ot="delivery"]').click()`);
     await cdp.waitFor(
@@ -427,12 +429,13 @@ async function main() {
     const after = await cdp.evalJs(PAY_CARDS);
     const aCounter = (after || []).find((c) => c.pay === 'counter') || null;
     const aChosen = (after || []).filter((c) => c.on).map((c) => c.pay);
-    check('switching to Delivery disables the counter card the guest had chosen',
+    check('switching to Delivery keeps it disabled',
       !!aCounter && aCounter.disabled === true, JSON.stringify(aCounter));
-    check('and MOVES the guest off it, instead of leaving a refused option selected',
+    check('and the guest is never left on it',
       aChosen.length > 0 && aChosen.indexOf('counter') === -1, 'selected=' + JSON.stringify(aChosen));
-    check('and gives the delivery reason, not the ceiling one',
-      !!aCounter && /delivery/i.test(aCounter.sub || ''), 'sub=' + JSON.stringify(aCounter && aCounter.sub));
+    check('with the same universal reason',
+      !!aCounter && /paid online before we cook/i.test(aCounter.sub || ''),
+      'sub=' + JSON.stringify(aCounter && aCounter.sub));
 
     /* ================================================================== */
     section('the delivery DATE and TIME picker — the guest must be able to choose');

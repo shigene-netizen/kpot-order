@@ -111,7 +111,6 @@ echo "KPOT To Go — full test run"
 echo "=========================================================================="
 echo
 echo "--- pure logic (no server, no network) ---"
-run test_counter_cap       _dev/test_counter_cap.js
 run test_prepay            _dev/test_prepay.js
 run test_store_gate        _dev/test_store_gate.js
 run test_hours             _dev/test_hours.js
@@ -151,7 +150,6 @@ run test_apple_pay_file    _dev/test_apple_pay_file.js
 run test_auto_prepare      _dev/test_auto_prepare.js
 run test_backups           _dev/test_backups.js
 run test_flush_survives_kill _dev/test_flush_survives_kill.js
-run probe_counter_cap_http _dev/probe_counter_cap_http.js
 run probe_prepay_http      _dev/probe_prepay_http.js
 run probe_discount_http    _dev/probe_discount_http.js
 run probe_loyalty          _dev/probe_loyalty.js

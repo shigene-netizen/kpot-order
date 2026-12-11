@@ -69,7 +69,7 @@ function makeOrder(token) {
     token: 'cancel-' + token,
     orderType: 'pickup',
     table: '',
-    customer: { name: 'Cancel Probe', phone: '', when: 'ASAP' },
+    customer: { name: 'Cancel Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP' },
     items: [{ kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: unit, mods: [], addons: [], note: '' }],
     subtotal: subtotal, deliveryFee: 0, tax: tax, tip: 0, surcharge: 0,
     total: round2(subtotal + tax),

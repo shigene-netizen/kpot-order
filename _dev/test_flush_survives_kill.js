@@ -73,8 +73,8 @@ async function main() {
   const r = await fetch(`http://127.0.0.1:${PORT}/api/orders`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      no: '', token, orderType: 'dinein', table: '3', payMethod: 'counter', total: 10.58,
-      customer: { name: 'Flush Probe', phone: '555-0177' },
+      no: '', token, orderType: 'dinein', table: '3', payMethod: 'stripe', total: 10.58,
+      customer: { name: 'Flush Probe', phone: '4045550177', email: 'probe@example.com' },
       items: [{ kind: 'simple', groupId: 'bubbletea', name: 'Thai Milk Tea', qty: 2, unit: 4.99 }]
     })
   });

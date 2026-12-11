@@ -1,40 +1,39 @@
 #!/usr/bin/env node
 /* ==========================================================================
-   Prepayment, as the GUEST sees it: pickup and delivery pay before the kitchen.
+   Prepayment, as the GUEST sees it: every order pays before the kitchen.
    (index.html, real browser + real server)
 
-   The rule (owner, 2026-10-22, final): every pickup and every delivery order
-   must be paid before it is sent to the kitchen, and pay-at-counter is not
-   accepted on either. The server enforces it (probe_prepay_http.js proves
-   that); what is checked here is the part the server cannot do for the guest —
-   the counter card is shown DISABLED with the reason, and the guest is never
-   left selected on an option the server would refuse. A guest who only finds
-   out at "Place Order" has already lost.
+   The rule (owner, 2026-12-10, final): pay at the counter is not accepted at
+   all — every order, on every channel, must be paid before it is sent to the
+   kitchen. The server enforces it (probe_prepay_http.js proves that); what is
+   checked here is the part the server cannot do for the guest — the counter
+   card is shown DISABLED with the reason, and the guest is never left
+   selected on an option the server would refuse. A guest who only finds out
+   at "Place Order" has already lost.
 
    Four things this file exists to catch, all rendered-state bugs that pure
    logic cannot see:
 
-     1. THE BLOCKED CARD. On a pickup order the counter card is visible but
-        disabled, marked aria-disabled, and its blurb names the CHANNEL —
-        not the general $20 ceiling.
+     1. THE BLOCKED CARD. The counter card is visible but disabled, marked
+        aria-disabled, and its blurb is the universal "paid online before we
+        cook" — no channel name, no threshold, because neither exists any more.
 
      2. THE FALLBACK. The guest is moved to an online method rather than left
         on a card that would be refused, and the hint under the options says
         why.
 
-     3. THE DINE-IN CONTROL. The same cart on DINE-IN offers the counter
-        again, with its normal blurb and a working tap. Without this, a bug
-        that disabled the counter card everywhere would pass checks 1 and 2.
+     3. THE DINE-IN CHECK. Switching to DINE-IN must NOT bring the counter
+        card back. This used to be the opposite control (dine-in re-enabled
+        it, because a table could run a tab); the tab is retired, so the
+        regression to guard against is now a stale exemption.
 
      4. THE HONEST DEAD END. On a shop with no online method at all there is
         nowhere to move the guest, so the page must say so — the hint names
         the shop's phone number and Place Order refuses with a message instead
         of quietly sending nothing.
 
-   The cart is $16.95 — deliberately BELOW the retired $20 threshold, because
-   "the threshold is gone" is the part of this change that is easiest to
-   regress: every check here passed under the old rule at $20.12 and none of
-   them may pass now.
+   The cart is $16.95 — small on purpose: under every threshold the shop ever
+   had, so no check here can pass or fail because of a size rule.
 
    Pitfall: the failure mode is a *rendered* one (which card carries .on,
    whether the option is really disabled), so it is asserted against the DOM,
@@ -294,7 +293,7 @@ async function main() {
     /* Asserted from the BILL, so a seeded-cart mistake cannot masquerade as
        the rule working. */
     const cartTotal = await cdp.evalJs(TOTAL_ROW('#cartTotals'));
-    check('the cart totals $16.95 — under the $20 cap, so the cap cannot be what the checks below measure',
+    check('the cart totals $16.95 — a small, ordinary order, so nothing below can be about its size',
       !!cartTotal && /16\.95/.test(cartTotal), 'cartTotal=' + cartTotal);
 
     await clickToCheckout(cdp);
@@ -313,8 +312,8 @@ async function main() {
       'disabled=' + (counter && counter.disabled));
     check('and marked aria-disabled for screen readers',
       !!counter && counter.ariaDisabled === 'true', 'aria-disabled=' + (counter && counter.ariaDisabled));
-    check('the reason names the PICKUP channel (no threshold in it any more)',
-      !!counter && /^pickup orders must be paid online$/i.test(counter.sub || ''),
+    check('the reason is the universal one (no channel named, no threshold in it)',
+      !!counter && /^paid online before we cook$/i.test(counter.sub || ''),
       'sub=' + JSON.stringify(counter && counter.sub));
     check('the guest is NOT left selected on the refused option',
       chosen.length > 0 && chosen.indexOf('counter') === -1,
@@ -326,39 +325,36 @@ async function main() {
       /card, apple pay and google pay/i.test(hint), 'hint=' + JSON.stringify(hint));
 
     /* ================================================================== */
-    section('the same $16.95 cart on DINE-IN — the control');
-    /* A guest sitting at a table in the building may run a tab; that is the
-       only channel the counter is for now, and $16.95 is under the ceiling.
-       The channel card is clicked while the checkout sheet is open — the
-       delegated handler re-runs openCheckout(), which re-evaluates the
-       block. */
+    section('the same $16.95 cart on DINE-IN — the tab is retired (2026-12-10)');
+    /* This used to be the CONTROL: dine-in re-enabled the counter card,
+       because a guest at a table could run a tab. The owner removed pay at
+       the counter entirely, so the control is gone — and the check that
+       matters is the opposite one: switching to dine-in must NOT bring the
+       card back. */
     await cdp.evalJs(`document.querySelector('#otGrid .ot-card[data-ot="dinein"]').click()`);
     await cdp.waitFor(
-      `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.disabled === false); })()`,
-      10000, 'the counter card to be enabled again on Dine-In');
+      `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.disabled === true); })()`,
+      10000, 'the counter card to STAY disabled on Dine-In');
 
     const dCards = await cdp.evalJs(PAY_CARDS);
     const dCounter = (dCards || []).find((c) => c.pay === 'counter') || null;
-    check('pay-at-counter is ENABLED on the dine-in order',
-      !!dCounter && dCounter.disabled !== true, JSON.stringify(dCounter));
-    check('and it carries its normal blurb, not a refusal',
-      !!dCounter && !/must be paid online/i.test(dCounter.sub || ''),
+    const dChosen = (dCards || []).filter((c) => c.on).map((c) => c.pay);
+    check('pay-at-counter is STILL disabled on the dine-in order',
+      !!dCounter && dCounter.disabled === true, JSON.stringify(dCounter));
+    check('…with the same reason, not a dine-in blurb',
+      !!dCounter && /^paid online before we cook$/i.test(dCounter.sub || ''),
       'sub=' + JSON.stringify(dCounter && dCounter.sub));
-    check('the blurb is the ordinary dine-in counter one',
-      !!dCounter && /cash or card/i.test(dCounter.sub || ''),
+    check('…and no "cash or card at the table" anywhere',
+      !!dCounter && !/cash or card/i.test(dCounter.sub || ''),
       'sub=' + JSON.stringify(dCounter && dCounter.sub));
-    /* A disabled card must not become selectable just because some browser
-       still fires the handler — prove the re-enabled one really is pickable. */
-    await cdp.evalJs(`document.querySelector('[data-pay="counter"]').click()`);
-    const dChosen = await cdp.evalJs(
-      `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.classList.contains('on')); })()`);
-    check('and the guest can actually pick it', dChosen === true, 'on=' + dChosen);
+    check('and the guest is still off it', dChosen.length > 0 && dChosen.indexOf('counter') === -1,
+      'selected=' + JSON.stringify(dChosen));
     const dHint = await cdp.evalJs(PAY_HINT);
-    check('the hint is the dine-in one ("pay at your table")',
-      /pay at your table/i.test(dHint), 'hint=' + JSON.stringify(dHint));
+    check('the hint no longer promises a table tab',
+      !/pay at your table/i.test(dHint), 'hint=' + JSON.stringify(dHint));
 
     /* ================================================================== */
-    section('back to PICKUP — the block returns');
+    section('back to PICKUP — still blocked');
     await cdp.evalJs(`document.querySelector('#otGrid .ot-card[data-ot="pickup"]').click()`);
     await cdp.waitFor(
       `(() => { const c = document.querySelector('[data-pay="counter"]'); return !!(c && c.disabled === true); })()`,
@@ -367,12 +363,12 @@ async function main() {
     const pCards = await cdp.evalJs(PAY_CARDS);
     const pCounter = (pCards || []).find((c) => c.pay === 'counter') || null;
     const pChosen = (pCards || []).filter((c) => c.on).map((c) => c.pay);
-    check('switching back to Pickup disables the counter card the guest had chosen',
+    check('the counter card is disabled on Pickup too',
       !!pCounter && pCounter.disabled === true, JSON.stringify(pCounter));
-    check('and MOVES the guest off it, instead of leaving a refused option selected',
+    check('and the guest is off it',
       pChosen.length > 0 && pChosen.indexOf('counter') === -1, 'selected=' + JSON.stringify(pChosen));
-    check('with the pickup reason, not the ceiling one',
-      !!pCounter && /^pickup orders must be paid online$/i.test(pCounter.sub || ''),
+    check('with the same universal reason',
+      !!pCounter && /^paid online before we cook$/i.test(pCounter.sub || ''),
       'sub=' + JSON.stringify(pCounter && pCounter.sub));
 
     /* ================================================================== */
@@ -428,14 +424,19 @@ async function main() {
     const BOWL_ITEM = { kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: 15.99, mods: [], addons: [], note: '' };
     const priceR = await fetch(BASE + '/api/price', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderType: 'pickup', items: [BOWL_ITEM], tipAmount: 0 })
+      body: JSON.stringify({
+        orderType: 'pickup', items: [BOWL_ITEM], tipAmount: 0,
+        /* The phone rides along: the welcome discount is resolved from it, so a
+           quote without it is $3 higher than the order the server writes. */
+        customer: { name: 'Board Probe', phone: '4045550100', email: 'probe@example.com' }
+      })
     }).then((r) => r.json());
     const created = await fetch(BASE + '/api/orders', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         no: boardOrder, token: 'ui-board-' + boardOrder,
         orderType: 'pickup', table: '',
-        customer: { name: 'Board Probe', phone: '', when: 'ASAP', notes: '' },
+        customer: { name: 'Board Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP', notes: '' },
         items: [BOWL_ITEM],
         subtotal: priceR.subtotal, deliveryFee: priceR.delivery, tax: priceR.tax,
         tip: 0, surcharge: 0, total: priceR.total,

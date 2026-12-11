@@ -154,7 +154,14 @@ function nextSchedule() {
    delivery address; every money figure comes from /api/price (server-derived)
    so nothing here can pass by agreeing with itself. */
 async function pricedDelivery(items, token, extra) {
-  const price = await post('/api/price', { orderType: 'delivery', items: items, tipAmount: 0 });
+  /* The customer block goes to the PRICE call as well: the welcome discount is
+     resolved from the phone, so a price call without it quotes full price while
+     the order below gets $3 off — and the order is refused for total_mismatch.
+     The real guest page sends the phone with both calls. */
+  const price = await post('/api/price', {
+    orderType: 'delivery', items: items, tipAmount: 0,
+    customer: { name: 'Min Probe', phone: '4045550100', email: 'probe@example.com' }
+  });
   if (price.status !== 200 || !price.j) {
     check('the server can price the delivery cart for ' + token, false, JSON.stringify(price.j));
     return { bad: price };
@@ -164,7 +171,7 @@ async function pricedDelivery(items, token, extra) {
     token: 'min-' + token,
     orderType: 'delivery',
     table: '',
-    customer: { name: 'Min Probe', phone: '', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
+    customer: { name: 'Min Probe', phone: '4045550100', email: 'probe@example.com', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
     items: items,
     subtotal: price.j.subtotal, deliveryFee: price.j.delivery,
     tax: price.j.tax, tip: 0, surcharge: 0,
@@ -271,7 +278,7 @@ async function main() {
   const beforeSmall = stripeCalls;
   const coSmall = await post('/api/checkout', {
     orderNo: 'KM-CO-SMALL', orderType: 'delivery', items: [DONUTS, DONUTS], tipAmount: 0,
-    customer: { name: 'Min Probe', phone: '', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
+    customer: { name: 'Min Probe', phone: '4045550100', email: 'probe@example.com', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
     schedule: nextSchedule(), total: small.price.total
   });
   check('a $7.98 delivery checkout is REFUSED with delivery_below_minimum',
@@ -283,7 +290,7 @@ async function main() {
   const beforeBig = stripeCalls;
   const coBig = await post('/api/checkout', {
     orderNo: 'KM-CO-BIG', orderType: 'delivery', items: [SOUP, DONUTS, DONUTS], tipAmount: 0,
-    customer: { name: 'Min Probe', phone: '', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
+    customer: { name: 'Min Probe', phone: '4045550100', email: 'probe@example.com', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
     schedule: nextSchedule(), total: big.price.total
   });
   check('a $10.97 delivery checkout returns a Stripe session',
@@ -296,7 +303,7 @@ async function main() {
   const beforePickup = stripeCalls;
   const coPickup = await post('/api/checkout', {
     orderNo: 'KM-CO-PICKUP', orderType: 'pickup', items: [DONUTS, DONUTS], tipAmount: 0,
-    customer: { name: 'Min Probe', phone: '' },
+    customer: { name: 'Min Probe', phone: '4045550100', email: 'probe@example.com' },
     total: small.price.total
   });
   check('the SAME small cart as a PICKUP checkout still pays',

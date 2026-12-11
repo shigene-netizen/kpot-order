@@ -136,7 +136,7 @@ function orderFor(n, extra) {
        delivery, and these suites are about money/printing, not channels. */
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Probe', phone: '', when: 'ASAP' },
+    customer: { name: 'Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP' },
     items: [{ kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: UNIT, mods: [], addons: [], note: '' }],
     subtotal: SUBTOTAL,
     deliveryFee: 0,
@@ -144,8 +144,8 @@ function orderFor(n, extra) {
     tip: 0,
     surcharge: 0,
     total: TOTAL,
-    payMethod: 'counter',
-    paymentStatus: 'counter',
+    payMethod: 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     creditCode: '',
     source: 'probe'
@@ -376,15 +376,15 @@ stripeStub.listen(STRIPE_PORT, '127.0.0.1', () => {
     check('and the refused order spent nothing',
       ledgerBalance(CODE_SMALL) === 1.5, 'balance=' + ledgerBalance(CODE_SMALL));
     return post('/api/orders', orderFor(5, {
-      total: TOTAL, payMethod: 'counter', paymentStatus: 'verified'
+      total: TOTAL, payMethod: 'stripe', paymentStatus: 'verified'
     }));
   }).then((r) => {
-    check('a forged "verified" on a counter order is still ignored',
+    check('a forged "verified" is still ignored',
       r.status === 200 && r.j && r.j.ok === true, 'status=' + r.status);
     return getOrder('KP-PROBE-CREDIT-5');
   }).then((r) => {
-    check('…it was recorded as a plain pay-at-counter order',
-      r.j && r.j.paymentStatus === 'counter',
+    check('…it was recorded as an ordinary unpaid order',
+      r.j && r.j.paymentStatus === 'pending',
       'paymentStatus=' + (r.j && r.j.paymentStatus));
     return post('/api/orders', orderFor(6, {
       creditCode: CODE_FULL, total: 5, tax: 0, payMethod: 'credit', paymentStatus: 'unverified'
@@ -419,7 +419,7 @@ stripeStub.listen(STRIPE_PORT, '127.0.0.1', () => {
 
     /* ---- G. a counter order the credit only partly covers ---- */
     return post('/api/orders', orderFor(7, {
-      creditCode: CODE_SMALL, total: 15.36, tax: 0.87, payMethod: 'counter', paymentStatus: 'counter'
+      creditCode: CODE_SMALL, total: 15.36, tax: 0.87, payMethod: 'stripe', paymentStatus: 'pending'
     }));
   }).then((r) => {
     check('a counter order the credit only partly covers is accepted and stays unpaid',
@@ -429,10 +429,10 @@ stripeStub.listen(STRIPE_PORT, '127.0.0.1', () => {
     return getOrder('KP-PROBE-CREDIT-7');
   }).then((r) => {
     check('the board sees $15.36 still to collect, not "paid"',
-      r.j && r.j.paymentStatus === 'counter' && r.j.total === 15.36,
+      r.j && r.j.paymentStatus === 'pending' && r.j.total === 15.36,
       'ps=' + (r.j && r.j.paymentStatus) + ' total=' + (r.j && r.j.total));
     return post('/api/orders', orderFor(8, {
-      creditCode: CODE_SMALL, total: TOTAL, tax: TAX, payMethod: 'counter', paymentStatus: 'counter'
+      creditCode: CODE_SMALL, total: TOTAL, tax: TAX, payMethod: 'stripe', paymentStatus: 'pending'
     }));
   }).then((r) => {
     check('an empty code takes nothing off and changes nothing',

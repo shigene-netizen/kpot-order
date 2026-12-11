@@ -1768,17 +1768,17 @@ loadStoreStatus();
 
    Which orders may go through WITHOUT a human checking them first:
 
-     * dine-in  — yes, on arrival. The guest is at the table, in the building,
-       with staff walking past. A no-show would have to leave the restaurant.
-       Payment state is irrelevant to this one, which also keeps it safe.
-     * pickup / delivery — only once the money is confirmed (`isPaidStatus`:
+     * every channel — only once the money is confirmed (`isPaidStatus`:
        'verified' from Stripe's own answer, or 'paid' from staff tapping
        💵 Collected). A card order is written to the board BEFORE the guest
        pays, so auto-cooking on arrival would cook food for money that may
-       never arrive — the same risk the pay-at-counter ceiling guards
-       against. The confirm can come from the guest's phone returning from
+       never arrive. The confirm can come from the guest's phone returning from
        Stripe, from staff tapping Re-check, or from staff recording cash; all
        three end in a payment status the board trusts.
+
+       Dine-in used to be the exception ("on arrival, the tab is the design").
+       The owner removed pay-at-the-counter on 2026-12-10, so that exception
+       went with it: there is no tab left to cook against.
 
        (The kitchen hold in handleUpdateOrder is the same rule for the human
        path. Both use isPaidStatus so the two can never drift apart.)
@@ -1798,27 +1798,16 @@ function shouldAutoPrepare(order, opts) {
      'preparing', the ticket waits with it without the print queue knowing
      anything about schedules. */
   if (scheduledForMsOf(order) > Date.now()) return false;
-  if (order.orderType === 'dinein') {
-    /* Owner's decision (2026-12-10): a dine-in order OVER the counter cap
-       ($20) must be paid before it cooks. Small tabs still cook on arrival —
-       the guest is at the table, and the tab is the design. A large one can
-       only exist as an online order (the cap refuses it at the counter), so
-       it arrives unpaid and is left in 'received' until Stripe's answer or a
-       staff PATCH confirms the money; that call re-runs this and it cooks
-       then. Safe against a forged creation payload: order creation coerces
-       any claimed 'verified' back to unpaid, so isPaidStatus is only true
-       here for a genuinely settled (or $0) order. */
-    const cap = counterMaxTotal();
-    if (cap > 0 && Number(order.total) > cap && !L.isPaidStatus(order.paymentStatus)) return false;
-    return true;
-  }
-  /* A pickup/delivery order needs confirmed money — but only when the caller
-     is allowed to claim it. The checkout payload is PUBLIC: anyone can POST
-     {"paymentStatus":"verified"} with curl. That number is stored and shown on
-     the board (which is what Re-check exists to correct), yet it must not be
-     the thing that starts a grill. At creation the caller is therefore NOT
-     trusted; settleBoardFromStripe (Stripe's own answer) and the admin PATCH
-     are. */
+  /* Every channel now needs confirmed money before it cooks — owner's decision
+     (2026-12-10): pay at the counter is gone, so there is no tab left for the
+     old dine-in exemption to cover.
+
+     The payment state is judged only when the caller is allowed to claim it.
+     The checkout payload is PUBLIC: anyone can POST {"paymentStatus":
+     "verified"} with curl. That number is stored and shown on the board (which
+     is what Re-check exists to correct), yet it must not be the thing that
+     starts a grill. At creation the caller is therefore NOT trusted;
+     settleBoardFromStripe (Stripe's own answer) and the admin PATCH are. */
   if (!opts || opts.trustPayment !== true) return false;
   return L.isPaidStatus(order.paymentStatus);
 }
@@ -1979,89 +1968,58 @@ function fireDispatch(order) {
   }).then(() => clearTimeout(t)).catch(() => { clearTimeout(t); console.error('[kpot] dispatch webhook failed'); });
 }
 
-/* ---- Pay-at-counter ceiling ----------------------------------------------
-   A counter order reaches the kitchen BEFORE any money is taken, so a
-   no-show is a straight loss. The config caps how large such an order may
-   be; anything above the cap must be prepaid.
+/* ---- Every order is PREPAID: pay at the counter is gone ------------------
+   Owner's decision (2026-12-10, final): pay at the counter is no longer
+   accepted at all — every order must be paid before it reaches the kitchen.
+   No channel may run a tab any more: not pickup, not delivery, and no longer
+   dine-in either.
 
-   Two deliberate design choices:
+   This is the payment arm, and it is UNCONDITIONAL. It does not relax when no
+   online method is configured: a shop without card processing simply cannot
+   take orders until it has one. That is the honest outcome, and the guest page
+   says so (it names the shop's phone) instead of pointing at a Pay Online
+   button that does not exist. There is deliberately NO config switch — the
+   switch would be the one somebody flips at 9pm when the card terminal is
+   down, which is exactly the moment the rule exists for.
 
-     * Fail CLOSED on a capped order — refuse it rather than quietly letting
-       it through. The guest is told to pay online instead.
+   Cash has not vanished from the shop: staff can still take it and tap
+   💵 Collected, which is what releases the order to the kitchen (see
+   kitchenHold). What is gone is the guest-facing option to have food cooked
+   on the promise of payment later.
 
-     * Do NOT enforce the cap when no online method is configured. A ceiling
-       with no alternative would block every large order, which is a worse
-       outcome than the no-show risk it is meant to reduce.
+   This also replaced the old $20 dine-in ceiling (2026-12-10, same day): with
+   no tab allowed at any size, a ceiling on tab size has no subject left. One
+   rule now, and no number to tune.
 
-   Kept pure so _dev/test_counter_cap.js can lift it out of this file and
-   exercise the real rule rather than a re-implementation of it. */
-function counterCapVerdict(total, payMethod, cfg, onlineAvailable) {
-  if (payMethod !== 'counter') return { blocked: false };
-  const counter = (cfg && cfg.payment && cfg.payment.counter) || {};
-  const cap = Number(counter.maxTotal);
-  if (!isFinite(cap) || cap <= 0) return { blocked: false };  // no ceiling configured
-  if (!onlineAvailable) return { blocked: false };            // nothing to fall back to
-  if (!isFinite(total) || total <= cap) return { blocked: false };
-  return { blocked: true, code: 'counter_over_cap', cap: cap };
-}
-
-/* ---- Pay at the counter is DINE-IN ONLY --------------------------------
-   Owner's decision (2026-10-22, final): every PICKUP and every DELIVERY order
-   must be paid before the kitchen sees it, so pay-at-counter is not offered
-   on either channel — at any total.
-
-   Why this one is UNCONDITIONAL, when the ceiling above is not:
-
-     * A delivery leaves the building. There is no counter to walk up to when
-       the food arrives and nothing to collect afterwards, so a counter-paid
-       delivery is not a risky order — it is an impossible one.
-
-     * A pickup guest is not in the building either. There is no table to walk
-       past and nobody to collect from when the food is ready, so an unpaid
-       pickup order is food cooked for someone who may never arrive. The rule
-       started as a $20 threshold the same day; the owner then dropped the
-       threshold — the risk is not worth pricing, and a guest can always
-       cancel after the food is made.
-
-   So: no online-fallback carve-out, and deliberately NO config switch. The
-   ceiling fails open without an online method because it would otherwise
-   block orders the shop could actually have taken; there is no version of a
-   counter-paid pickup or delivery that works at all. If the shop has no
-   online method configured, pickup and delivery simply cannot be ordered
-   until it has one — the honest outcome, and the guest page says so instead
-   of dead-ending. A switch to turn THIS off is the switch somebody flips at
-   9pm when the card terminal is down, which is exactly the moment the rule
-   exists for; the owner's decision lives in code.
-
-   Pure, like counterCapVerdict, so _dev/test_counter_cap.js can lift the real
-   rule out of this file instead of re-implementing it. */
+   Pure, so _dev/test_prepay.js can lift the real rule out of this file
+   instead of re-implementing it. */
 function counterChannelVerdict(payMethod, orderType) {
   if (payMethod !== 'counter') return { blocked: false };
-  if (orderType === 'dinein') return { blocked: false };   // the only channel that may run a tab
-  /* Anything else — pickup, delivery, or a type we do not recognise — is
-     refused. Failing closed on the unknown matters because this function is
-     the payment arm: an orderType typo must not become a way to pay cash for
-     a delivery. (handleCreateOrder coerces an unknown type to pickup before
-     this point, so the label below is the honest one either way.) */
+  /* Fails closed on a type we do not recognise for the same reason as the
+     kitchen arm below: an orderType typo must never become a way to pay cash.
+     (handleCreateOrder coerces an unknown type to pickup before this point,
+     so the label is the honest one either way.) */
   return {
     blocked: true,
     code: 'counter_not_allowed',
-    channel: orderType === 'delivery' ? 'delivery' : 'pickup'
+    channel: orderType === 'delivery' ? 'delivery'
+      : orderType === 'dinein' ? 'dinein' : 'pickup'
   };
 }
 
 /* ---- The kitchen arm: no unpaid order starts cooking --------------------
-   The payment arm above stops a guest CHOOSING pay-at-counter on pickup or
-   delivery. This one holds the food itself, because the board is where an
-   unpaid order would otherwise quietly become cooked food — and because the
-   payment arm alone would be enough only if every unpaid order had been
-   created under it (a legacy order, a staff-typed one, or a PATCH that sets
-   the payment back to 'counter' all get past it). Same owner decision: an
-   order whose payment is not confirmed may not enter 'preparing' — not by
-   the kitchen automation, and not by a staff tap.
+   The payment arm above stops a guest CHOOSING pay-at-counter. This one holds
+   the food itself, because the board is where an unpaid order would otherwise
+   quietly become cooked food — and because the payment arm alone would be
+   enough only if every unpaid order had been created under it (a legacy
+   order, a staff-typed one, or a PATCH that sets the payment back to
+   'counter' all get past it). Same owner decision: an order whose payment is
+   not confirmed may not enter 'preparing' — not by the kitchen automation,
+   and not by a staff tap.
 
-   Dine-in is exempt: the guest is at the table, in the building, with staff
-   walking past, and the tab is settled at the end by design.
+   No channel is exempt any more (2026-12-10): pay at the counter is gone, so
+   there is no tab to exempt. Dine-in used to be the exception — "the tab is
+   the design" — and that sentence is now retired along with the tab.
 
    "Confirmed" is `isPaidStatus` — 'verified' (Stripe's own answer, or the
    server's own $0 arithmetic for an order a store credit covered in full) or
@@ -2076,33 +2034,20 @@ function counterChannelVerdict(payMethod, orderType) {
    💳 Re-check for a guest who paid online and closed the tab. */
 function kitchenHold(order) {
   if (!order) return { blocked: false };
-  const t = order.orderType;
-  if (t === 'dinein') {
-    /* Owner's decision (2026-12-10): a dine-in order OVER the counter cap
-       ($20) must be prepaid before it cooks — a large tab is a large no-show
-       risk, and the cap already refuses it as a counter order, so it only
-       reaches the kitchen as an online order that is still unpaid. Small
-       tabs (<= cap) keep the "tab is the design" behaviour and are never
-       held. Judged on the same cap as counterCapVerdict, so the two can't
-       drift. */
-    const cap = counterMaxTotal();
-    if (!(cap > 0 && Number(order.total) > cap)) return { blocked: false };
-    if (L.isPaidStatus(order.paymentStatus)) return { blocked: false };
-    return {
-      blocked: true,
-      code: 'unpaid_before_kitchen',
-      channel: 'dinein',
-      total: Number(order.total) || 0
-    };
-  }
-  /* Not dine-in → the money must be in. Fails closed on a type we do not
-     recognise for the same reason as the payment arm above: a typo must never
-     be the thing that lets unpaid food start cooking. */
+  /* Every order, on every channel, needs confirmed money before it cooks —
+     owner's decision (2026-12-10): pay at the counter is gone, so there is no
+     tab left to exempt. Dine-in used to be the exception ("the tab is the
+     design"); it is not one any more.
+
+     Fails closed on a type we do not recognise for the same reason as the
+     payment arm above: a typo must never be the thing that lets unpaid food
+     start cooking. */
   if (L.isPaidStatus(order.paymentStatus)) return { blocked: false };
+  const t = order.orderType;
   return {
     blocked: true,
     code: 'unpaid_before_kitchen',
-    channel: t === 'delivery' ? 'delivery' : 'pickup',
+    channel: t === 'delivery' ? 'delivery' : t === 'dinein' ? 'dinein' : 'pickup',
     total: Number(order.total) || 0
   };
 }
@@ -2143,12 +2088,6 @@ function onlinePaymentAvailable() {
   return !!SECRET_KEY || !!p.paymentLink;
 }
 
-function counterMaxTotal() {
-  const counter = (ASSETS.CONFIG.payment && ASSETS.CONFIG.payment.counter) || {};
-  const n = Number(counter.maxTotal);
-  return isFinite(n) && n > 0 ? n : 0;
-}
-
 async function handleCreateOrder(req, res) {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '?').split(',')[0].trim();
   /* Namespaced for the same reason as handlePrice, and this is the endpoint
@@ -2167,6 +2106,7 @@ async function handleCreateOrder(req, res) {
      recomputes tip as 0, the priced total drops the tip, and any order
      with a tip fails the total-mismatch check below. */
   if (body.tip != null && body.tipAmount == null) body.tipAmount = body.tip;
+
 
   /* Recompute the price here, just like checkout — a guest can't sneak a
      cheaper total past the kitchen board. */
@@ -2339,16 +2279,15 @@ async function handleCreateOrder(req, res) {
         ' more, or choose Pickup or Dine-In.'
     });
   }
-  /* Pay at the counter is DINE-IN ONLY — see counterChannelVerdict(). Checked
-     against the EFFECTIVE type, so a tampered payload cannot dodge the rule by
-     sending an orderType we do not recognise: that is coerced to pickup, and
-     pickup is refused too. Deliberately BEFORE the ceiling below — a pickup
-     order that also happens to be over $30 should be refused for the reason
-     that actually applies to it (the counter is not on the menu at all), not
-     reported as "too big". */
+  /* Pay at the counter is refused on EVERY channel now — see
+     counterChannelVerdict(). Checked against the EFFECTIVE type, so a tampered
+     payload cannot dodge the rule by sending an orderType we do not recognise:
+     that is coerced to pickup, and pickup is refused too. This is the only
+     payment arm left, and it sits in front of everything else money-related. */
   const channelVerdict = counterChannelVerdict(body.payMethod, effectiveType);
   if (channelVerdict.blocked) {
-    const label = channelVerdict.channel === 'delivery' ? 'Delivery' : 'Pickup';
+    const label = channelVerdict.channel === 'delivery' ? 'Delivery'
+      : channelVerdict.channel === 'dinein' ? 'Dine-In' : 'Pickup';
     /* Two honest endings, because there are two: with an online method the
        guest can just pay; without one the shop genuinely cannot take this
        order, and saying "choose Pay Online" would point at a button that is
@@ -2364,27 +2303,6 @@ async function handleCreateOrder(req, res) {
           ' to place this order.'
         : ' No online payment is set up right now — please call ' +
           ((ASSETS.CONFIG.store || {}).phone || 'the restaurant') + '.')
-    });
-  }
-  /* Pay-at-counter ceiling. Checked HERE, on the server, because a greyed-out
-     button in the browser is only a hint — the rule has to hold where the
-     order is actually accepted. Placed after the idempotency check so a retry
-     of an order we already took still resolves to that order instead of being
-     refused (e.g. the owner lowers the cap while a guest is mid-checkout).
-
-     Since the channel rule above, dine-in is the ONLY order type that can
-     still reach this line — so the ceiling is now purely a table-tab rule: a
-     very large tab is prepaid like everything else. */
-  const capVerdict = counterCapVerdict(priced.total, body.payMethod, ASSETS.CONFIG, onlinePaymentAvailable());
-  if (capVerdict.blocked) {
-    console.warn('[kpot] refused pay-at-counter order over the cap — $' +
-      priced.total.toFixed(2) + ' > $' + capVerdict.cap.toFixed(2));
-    return sendJSON(res, 400, {
-      error: 'counter_over_cap',
-      cap: capVerdict.cap,
-      total: priced.total,
-      message: 'Orders over $' + capVerdict.cap.toFixed(2) + ' must be paid online. ' +
-        'Please choose ' + ((ASSETS.CONFIG.payment.stripe || {}).n || 'Pay Online') + ' to place this order.'
     });
   }
   /* ---- "Paid by store credit" is a real pay method, with one condition ---
@@ -2408,6 +2326,42 @@ async function handleCreateOrder(req, res) {
      server issues the next one for today, so two devices can never collide. */
   const suggested = String(body.no || body.orderNo || '').slice(0, 60);
   const id = (suggested && !orders.has(suggested)) ? suggested : nextServerOrderNo();
+
+  /* ---- Contact is REQUIRED (owner's decision, 2026-12-10) ----------------
+     Every order must carry a mobile number AND an e-mail. The number is the
+     rewards credential and how the shop reaches the guest; the e-mail is how
+     "your order is ready" is delivered.
+
+     Placed HERE, after every cart/address/schedule/payment refusal and before
+     any money moves (the store-credit spend below is the first write). Two
+     reasons:
+
+       * a guest is told about the cart problem first if there is one — being
+         asked for a phone number and then told the address is out of range is
+         a wasted round trip;
+       * nothing may be spent or reserved for an order that cannot be recorded.
+         The guest page validates both fields before it ever submits, so this
+         is the backstop, not the first line of defence.
+
+     The phone must be a 10-digit US number with NO country code.
+     L.normalizePhone strips formatting and a single leading 1 (so a pasted
+     "+1 678 335 5388" still works), then requires exactly ten digits. Anything
+     else is REFUSED rather than guessed at: the number is the loyalty key, and
+     a guessed key is somebody else's balance. */
+  const guestPhone = L.normalizePhone((body.customer || {}).phone);
+  if (!guestPhone) {
+    return sendJSON(res, 400, {
+      error: 'bad_phone',
+      message: 'Please enter a 10-digit US mobile number, without the country code (1).'
+    });
+  }
+  const guestEmail = L.normalizeEmail((body.customer || {}).email);
+  if (!guestEmail) {
+    return sendJSON(res, 400, {
+      error: 'bad_email',
+      message: 'Please enter your e-mail address — we send your order updates there.'
+    });
+  }
 
   /* ---- Store credit: the balance moves HERE, and only here ----------------
      Past the idempotency check (a retried order must not deduct twice) and
@@ -2440,14 +2394,14 @@ async function handleCreateOrder(req, res) {
       ' of ' + reward.entry.codeRef + ' — $' + r.balanceAfter.toFixed(2) + ' left');
   }
 
-  /* The guest's own contact block, rebuilt rather than copied: the e-mail is
-     normalised here so a typo that only fails later fails now, and the raw
-     payload never lands in the ledger as-is. */
-  const guestEmail = L.normalizeEmail((body.customer || {}).email);
+  /* The guest's own contact block, rebuilt rather than copied: the number and
+     the e-mail were normalised and validated above, so what lands in the
+     ledger is exactly the key the rewards system will look up later — never
+     the raw string a browser sent. */
   const customer = {
     name: String((body.customer || {}).name || '').slice(0, 80),
-    phone: String((body.customer || {}).phone || '').slice(0, 40),
-    email: guestEmail || '',
+    phone: guestPhone,
+    email: guestEmail,
     when: String((body.customer || {}).when || '').slice(0, 200),
     notes: String((body.customer || {}).notes || '').slice(0, 500)
   };
@@ -2623,14 +2577,7 @@ async function handleListOrders(req, res) {
     };
   }
 
-  /* counterCap lets the board mirror kitchenHold() for a large unpaid dine-in
-     order — same reason the pickup/delivery hold is mirrored there: never
-     offer a PREPARING button the server will refuse. */
-  return sendJSON(res, 200, {
-    orders: list,
-    store: Object.assign({}, storeStatus, { counterCap: counterMaxTotal() }),
-    members
-  });
+  return sendJSON(res, 200, { orders: list, store: storeStatus, members });
 }
 
 function publicOrderView(o) {

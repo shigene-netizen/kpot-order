@@ -155,22 +155,25 @@ function buildTicket(order, opts) {
   for (const [k, v] of rows) line(twoCol(k, v, cols));
 
   /* ---- payment, loud ----
-     A pay-at-counter order reaches this kitchen before any money is
-     collected. If it is unpaid the ticket has to say so where nobody can
-     miss it, or the food walks out the door. */
-  const ps = ord.paymentStatus || (ord.payMethod === 'counter' ? 'counter' : 'unverified');
+     Nothing cooks before it is paid any more (2026-12-10), so an unpaid
+     ticket should be rare — but a reprint of a legacy order, or a hand-printed
+     one, still has to say what is owed where nobody can miss it, or the food
+     walks out the door.
+
+     There used to be two unpaid branches: pay-at-counter orders got
+     "*** UNPAID *** / COLLECT $x" and online ones got "PAYMENT NOT CONFIRMED /
+     CHECK BEFORE HAND-OFF". With the counter retired there is no such thing
+     as a tab, and the amount is the useful part either way — so one branch,
+     and it names the money. */
+  const ps = ord.paymentStatus || 'unverified';
   const paid = ps === 'verified' || ps === 'paid';
-  const isCounter = ps === 'counter' || ord.payMethod === 'counter';
 
   rule();
   if (paid) {
     line('PAID - DO NOT COLLECT', { align: 'center', bold: true });
-  } else if (isCounter) {
+  } else {
     line('*** UNPAID ***', { align: 'center', bold: true, size: sizeFor('*** UNPAID ***', cols) });
     line('COLLECT ' + money(ord.total), { align: 'center', bold: true, size: sizeFor('COLLECT ' + money(ord.total), cols) });
-  } else {
-    line('*** PAYMENT NOT CONFIRMED ***', { align: 'center', bold: true });
-    line('CHECK BEFORE HAND-OFF', { align: 'center' });
   }
   rule();
 

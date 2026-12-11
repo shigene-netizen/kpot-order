@@ -58,10 +58,15 @@ const geoStub = http.createServer((req, res) => {
   }));
 });
 
-/* --- stub Stripe: enough of /v1/checkout/sessions to be handed a session --- */
+/* --- stub Stripe: enough of /v1/checkout/sessions to be handed a session ---
+   Counted separately: a discounted checkout ALSO creates a coupon on the same
+   stub (a $3 welcome discount is applied as a Stripe coupon, because Checkout
+   refuses a negative line item), so a bare total would count two different
+   things as one. What this file cares about is sessions. */
 let stripeCalls = 0;
+let stripeCouponCalls = 0;
 const stripeStub = http.createServer((req, res) => {
-  stripeCalls++;
+  if (/\/coupons/.test(req.url)) stripeCouponCalls++; else stripeCalls++;
   res.setHeader('Content-Type', 'application/json');
   res.statusCode = 200;
   res.end(JSON.stringify({
@@ -162,7 +167,7 @@ function orderFor(no, total, extra) {
     token: 'geo-' + no,
     orderType: 'delivery',
     table: '',
-    customer: { name: 'Alex Smith', phone: '' },
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' },
     items: [HOTPOT],
     subtotal: 0, deliveryFee: 0, tax: 0, tip: 0, surcharge: 0,
     total: total,
@@ -209,7 +214,12 @@ async function main() {
   scheduleDays = sched.j.days;
   check('each bookable day publishes its windows', scheduleDays.every((d) => Array.isArray(d._slots)));
 
-  const price = (orderType) => post('/api/price', { orderType: orderType, items: [HOTPOT], tipAmount: 0 });
+  /* The customer block goes to the PRICE call too. The welcome discount is
+     resolved from the phone number, so a price call without it quotes full
+     price while the order gets $3 off — total_mismatch on every accepted order.
+     The real guest page sends the phone with both calls. */
+  const CUSTOMER = { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' };
+  const price = (orderType) => post('/api/price', { orderType: orderType, items: [HOTPOT], tipAmount: 0, customer: CUSTOMER });
   const dPrice = await price('delivery');
   const pPrice = await price('pickup');
   check('the server can price both channels', dPrice.status === 200 && pPrice.status === 200,
@@ -220,7 +230,7 @@ async function main() {
   /* ====================================================================== */
   section('order creation — POST /api/orders');
   const far = await post('/api/orders', orderFor('GEO-FAR', dTotal, {
-    customer: { name: 'Alex Smith', phone: '', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' },
+    customer: { name: 'Alex Smith', phone: '4045550201', email: 'probe@example.com', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' },
     schedule: nextSchedule()
   }));
   check('a delivery to a 2000-mile address is REFUSED',
@@ -232,14 +242,14 @@ async function main() {
     far.j && /Pickup|Dine-In/i.test(far.j.message || ''), far.j && far.j.message);
 
   const near = await post('/api/orders', orderFor('GEO-NEAR', dTotal, {
-    customer: { name: 'Alex Smith', phone: '', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
+    customer: { name: 'Alex Smith', phone: '4045550202', email: 'probe@example.com', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
     schedule: nextSchedule()
   }));
   check('a delivery ~1 mi away is ACCEPTED',
     near.status === 200 && near.j && near.j.ok === true, 'status=' + near.status + ' ' + JSON.stringify(near.j));
 
   const zipFar = await post('/api/orders', orderFor('GEO-ZIPFAR', dTotal, {
-    customer: { name: 'Alex Smith', phone: '', when: 'Somewhere in Kennesaw, GA 30101' },
+    customer: { name: 'Alex Smith', phone: '4045550203', email: 'probe@example.com', when: 'Somewhere in Kennesaw, GA 30101' },
     schedule: nextSchedule()
   }));
   check('an unknown street in a far ZIP is refused by the ZIP ruler',
@@ -247,14 +257,14 @@ async function main() {
     'status=' + zipFar.status + ' ' + JSON.stringify(zipFar.j));
 
   const zipOk = await post('/api/orders', orderFor('GEO-ZIPOK', dTotal, {
-    customer: { name: 'Alex Smith', phone: '', when: 'A brand new street, Atlanta, GA 30339' },
+    customer: { name: 'Alex Smith', phone: '4045550204', email: 'probe@example.com', when: 'A brand new street, Atlanta, GA 30339' },
     schedule: nextSchedule()
   }));
   check('an unknown street in the shop\'s own ZIP is accepted (ZIP ruler)',
     zipOk.status === 200 && zipOk.j && zipOk.j.ok === true, 'status=' + zipOk.status + ' ' + JSON.stringify(zipOk.j));
 
   const zipUnknown = await post('/api/orders', orderFor('GEO-ZIPUNK', dTotal, {
-    customer: { name: 'Alex Smith', phone: '', when: '123 Nowhere Ln, Metropolis, GA 99999' },
+    customer: { name: 'Alex Smith', phone: '4045550205', email: 'probe@example.com', when: '123 Nowhere Ln, Metropolis, GA 99999' },
     schedule: nextSchedule()
   }));
   check('an address in NO known ZIP fails OPEN (an outage must not stop the shop)',
@@ -265,7 +275,7 @@ async function main() {
   section('the rule is DELIVERY-scoped — the control');
   const pickupFar = await post('/api/orders', orderFor('GEO-PICKUP', pTotal, {
     orderType: 'pickup',
-    customer: { name: 'Alex Smith', phone: '', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' }
+    customer: { name: 'Alex Smith', phone: '4045550206', email: 'probe@example.com', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' }
   }));
   check('the SAME far address on a PICKUP order is fine',
     pickupFar.status === 200 && pickupFar.j && pickupFar.j.ok === true,
@@ -278,7 +288,7 @@ async function main() {
      the suite runs. */
   const coFar = await post('/api/checkout', {
     orderNo: 'GEO-CO-FAR', orderType: 'delivery', items: [HOTPOT], tipAmount: 0,
-    customer: { name: 'Alex Smith', phone: '', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' },
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com', when: '1600 Amphitheatre Pkwy, Mountain View, CA 94043 FAR' },
     schedule: nextSchedule(), total: dTotal
   });
   check('a far delivery never reaches Stripe',
@@ -287,7 +297,7 @@ async function main() {
 
   const coNear = await post('/api/checkout', {
     orderNo: 'GEO-CO-NEAR', orderType: 'delivery', items: [HOTPOT], tipAmount: 0,
-    customer: { name: 'Alex Smith', phone: '', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com', when: '1 NEAR Test Rd, Atlanta, GA 30339' },
     schedule: nextSchedule(), total: dTotal
   });
   check('a near delivery reaches Stripe and gets a session URL back',
@@ -301,7 +311,7 @@ async function main() {
      already proven deterministically by the scheduled case above. */
   const coPickup = await post('/api/checkout', {
     orderNo: 'GEO-CO-PICKUP', orderType: 'pickup', items: [HOTPOT], tipAmount: 0,
-    customer: { name: 'Alex Smith', phone: '' }, total: pTotal
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' }, total: pTotal
   });
   const pickupGotSession = coPickup.status === 200 && coPickup.j && !!coPickup.j.url;
   const pickupClosedNow = coPickup.status === 409 && coPickup.j && coPickup.j.error === 'closed';
@@ -359,7 +369,8 @@ async function main() {
     !/internal_error|unhandled:/.test(serverLog), 'found an internal error in the log');
   check('the stubbed Stripe was reached exactly as many times as a session was expected',
     stripeCalls === 1 + (pickupGotSession ? 1 : 0),
-    'stripeCalls=' + stripeCalls + ' (near delivery' + (pickupGotSession ? ' + open pickup' : '') + ')');
+    'sessions=' + stripeCalls + ' coupons=' + stripeCouponCalls +
+      ' (near delivery' + (pickupGotSession ? ' + open pickup' : '') + ')');
 
   finish(pass && fail === 0 ? 0 : 1);
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

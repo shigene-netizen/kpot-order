@@ -9,16 +9,25 @@
    POST can: it lands an order on the board while the kitchen is shut, and
    dings the owner's phone with the new-order push + e-mail.
 
-   This probe asserts the enforcement that is MISSING, so it is RED on
-   purpose until the gate exists:
+   WHAT IT ASSERTS NOW (since 2026-12-10, when pay-at-counter was retired and
+   every order became prepaid):
 
-     a counter order while closed        -> 409 closed   (not 200)
-     it stays refused when the owner's
-       manual switch says open           -> 409 closed   (hours win; the
-                                            client computes openNow the same
-                                            way — see applyStoreStatus)
-     the same order with the shop open
-       and the clock inside hours        -> 200 ok       (control)
+     an order while closed                -> 200, UNPAID on the board
+     that order -> PATCH preparing        -> 409 unpaid_before_kitchen
+     POST /api/checkout while closed      -> 409 closed   (the gate that holds:
+                                             no money can move)
+     the same with the owner's manual
+       switch open, clock still outside   -> 409 closed   (hours win; the client
+                                             computes openNow the same way)
+     the same inside hours                -> 200 ok       (control)
+     orders paused                        -> 200 on the board, 409 not_accepting
+                                             at checkout
+
+   The order-level hours gate used to key on payMethod 'counter'. That method
+   is now refused outright, so the branch could never fire again — which is why
+   this file moved its weight onto the checkout gate and the kitchen hold. The
+   property being proven is the one that matters: a closed shop cannot be paid,
+   and unpaid food does not cook.
 
    Not registered in _dev/run_all.sh on purpose: a red file in the suite
    would fail the whole run. It graduates there together with the fix.
@@ -110,7 +119,7 @@ function waitForHealth(tries) {
     .catch(() => sleep(250).then(() => waitForHealth(tries - 1)));
 }
 
-/* An order built the way the guest page builds one. `payMethod: 'counter'`
+/* An order built the way the guest page builds one. `payMethod: 'stripe'`
    is the path where NO money has moved yet — the guest would pay at the
    counter, which is shut. */
 function orderFor(no, total, extra) {
@@ -121,11 +130,11 @@ function orderFor(no, total, extra) {
        delivery, and these suites are about money/printing, not channels. */
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Alex Smith', phone: '' },
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' },
     items: [HOTPOT],
     subtotal: 0, deliveryFee: 0, tax: 0, tip: 0, surcharge: 0,
     total: total,
-    payMethod: 'counter',
+    payMethod: 'stripe',
     paymentStatus: 'unpaid',
     paid: false,
     source: 'probe'
@@ -148,30 +157,70 @@ async function main() {
       store.j && store.j.open === false && store.j.openNow === false,
       JSON.stringify(store.j));
 
-    const price = await post('/api/price', { orderType: 'pickup', items: [HOTPOT], tipAmount: 0 });
+    /* The customer block rides along with the PRICE call: the welcome
+       discount is resolved from the phone, so a price call without it quotes
+       full price while the order gets $3 off — total_mismatch. */
+    const CUSTOMER = { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' };
+    /* A distinct guest per order. The welcome discount is resolved from the
+       phone, so a phone that has already ordered prices $3 higher than the
+       quote above — every order after the first would be refused for
+       total_mismatch and the checks below would measure nothing. Each fresh
+       phone is first-time, so each one still matches `total`. */
+    const guest = (n) => ({ name: 'Alex Smith', phone: '40455501' + String(n).padStart(2, '0'), email: 'probe@example.com' });
+    const price = await post('/api/price', { orderType: 'pickup', items: [HOTPOT], tipAmount: 0, customer: CUSTOMER });
     check('the server can price a pickup order', price.status === 200, 'status=' + price.status);
     const total = price.j.total;
 
     /* ===================================================================== */
-    section('POST /api/orders while closed');
+    section('POST /api/orders while closed — the board, and the money');
 
+    /* Since 2026-12-10 there is no pay-at-counter method at all: every order is
+       prepaid, so /api/orders no longer refuses anything on the clock. The
+       branch that used to do it was keyed on payMethod 'counter', and that
+       method is now refused outright at creation (counterChannelVerdict), so
+       the branch could never fire again.
+
+       What actually protects the closed shop is the MONEY: /api/checkout still
+       enforces the hours, so an order written to the board while the shop is
+       shut can never be paid — and kitchenHold() keeps an unpaid order out of
+       the kitchen. Both are asserted below. That is a stronger property than
+       the old one: it holds for an honest guest and a hand-crafted POST alike.
+
+       (Known residue, unchanged by that decision: a crafted POST can still put
+       an unpaid order on the board. The board shows it unpaid, nothing cooks,
+       and the guest page never offers it.) */
     const closedOrder = await post('/api/orders', orderFor('CLOSED-1', total));
-    check('a pay-at-counter order is REFUSED while the shop is closed',
-      closedOrder.status === 409 && closedOrder.j && /closed|hours/i.test(closedOrder.j.error || ''),
+    check('a prepaid order still reaches the board while closed (no money has moved yet)',
+      closedOrder.status === 200 && closedOrder.j && closedOrder.j.ok === true,
       'status=' + closedOrder.status + ' ' + JSON.stringify(closedOrder.j));
 
+    const board1 = await get('/api/orders', adminH());
+    const row1 = (board1.j && board1.j.orders || []).find((o) => (o.id || o.no) === 'CLOSED-1');
+    check('…and it is on the board UNPAID, not as a settled order',
+      !!row1 && row1.paid !== true && row1.paymentStatus !== 'paid' && row1.paymentStatus !== 'verified',
+      JSON.stringify(row1 && { paid: row1.paid, ps: row1.paymentStatus }));
+
+    /* The kitchen arm is the one that matters here: unpaid food does not cook. */
+    const prep = await req('PATCH', '/api/orders/' + encodeURIComponent('CLOSED-1'), { status: 'preparing' }, adminH());
+    check('…and it cannot enter the kitchen while unpaid',
+      prep.status === 409 && prep.j && prep.j.error === 'unpaid_before_kitchen',
+      'status=' + prep.status + ' ' + JSON.stringify(prep.j));
+
     /* The owner's manual switch is already true-or-false on the clock; making
-       it open must NOT be enough to order outside the configured hours — the
-       guest page computes openNow from the server's hoursSpec the same way
+       it open must NOT be enough to take money outside the configured hours —
+       the guest page computes openNow from the server's hoursSpec the same way
        (state.storeOpen = store.open && store.openNow). */
     const on = await post('/api/store', { open: true, acceptingOrders: true }, adminH());
     check('the owner can still flip the manual switch', on.status === 200 && on.j && on.j.open === true,
       'status=' + on.status + ' ' + JSON.stringify(on.j));
 
-    const closedOrder2 = await post('/api/orders', orderFor('CLOSED-2', total));
-    check('and an outside-hours order is still refused with the switch open',
-      closedOrder2.status === 409 && closedOrder2.j && /closed|hours/i.test(closedOrder2.j.error || ''),
-      'status=' + closedOrder2.status + ' ' + JSON.stringify(closedOrder2.j));
+    const coOpen = await post('/api/checkout', {
+      orderNo: 'CLOSED-3', orderType: 'pickup', items: [HOTPOT], tipAmount: 0,
+      customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' }, total: total
+    });
+    check('but with the switch open the CLOCK still refuses the payment',
+      coOpen.status === 409 && coOpen.j && coOpen.j.error === 'closed',
+      'status=' + coOpen.status + ' ' + JSON.stringify(coOpen.j));
 
     /* ===================================================================== */
     section('the exemption — online orders are NEVER turned away');
@@ -180,7 +229,7 @@ async function main() {
        session, i.e. minutes before the money lands, and a guest who paid at
        21:29 must not come back at 21:31 to find their order gone. */
     const inflight = await post('/api/orders', orderFor('INFLIGHT-1', total, {
-      orderType: 'pickup', payMethod: 'stripe', paymentStatus: 'pending'
+      orderType: 'pickup', payMethod: 'stripe', paymentStatus: 'pending', customer: guest(11)
     }));
     check('an order the guest is paying for online is ACCEPTED while closed',
       inflight.status === 200 && inflight.j && inflight.j.ok === true,
@@ -193,25 +242,27 @@ async function main() {
       JSON.stringify(inflightRow && { paid: inflightRow.paid, ps: inflightRow.paymentStatus }));
 
     /* Dine-In is the other pre-pay channel — same rule, and it is the shop's
-       default channel on the guest page. */
-    const dinein = await post('/api/orders', orderFor('CLOSED-DINEIN', total, { orderType: 'dinein' }));
-    check('a Dine-In pay-at-counter order is refused while closed too',
-      dinein.status === 409 && dinein.j && dinein.j.error === 'closed',
+       default channel on the guest page. No tab exists any more, so it is
+       accepted at the board exactly like pickup and refused by checkout. */
+    const dinein = await post('/api/orders', orderFor('CLOSED-DINEIN', total, { orderType: 'dinein', customer: guest(12) }));
+    check('a Dine-In order is accepted at the board while closed too — and unpaid',
+      dinein.status === 200 && dinein.j && dinein.j.ok === true,
       'status=' + dinein.status + ' ' + JSON.stringify(dinein.j));
 
-    /* The board must not have been written to — that is the whole point. */
+    /* Nothing written while closed may be settled or cooking. */
     const board = await get('/api/orders', adminH());
-    const leaked = (board.j && board.j.orders || []).filter((o) => /^CLOSED-/.test(o.id || o.no || ''));
-    check('neither refused order reached the board', leaked.length === 0,
-      'board has ' + leaked.length + ' of them: ' + JSON.stringify(leaked.map((o) => o.no)));
+    const closedRows = (board.j && board.j.orders || []).filter((o) => /^CLOSED-/.test(o.id || o.no || ''));
+    check('no order written while closed is paid or cooking',
+      closedRows.length > 0 && closedRows.every((o) => o.paid !== true && o.status !== 'preparing'),
+      JSON.stringify(closedRows.map((o) => ({ no: o.no || o.id, ps: o.paymentStatus, st: o.status }))));
 
     /* ===================================================================== */
     section('the control — checkout already refuses (proving the seam)');
     const co = await post('/api/checkout', {
       orderNo: 'CLOSED-CO', orderType: 'pickup', items: [HOTPOT], tipAmount: 0,
-      customer: { name: 'Alex Smith', phone: '' }, total: total
+      customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' }, total: total
     });
-    check('POST /api/checkout refuses the same order (the behaviour /api/orders lacks)',
+    check('POST /api/checkout refuses the same order — this is the gate that holds',
       co.status === 409 && co.j && co.j.error === 'closed',
       'status=' + co.status + ' ' + JSON.stringify(co.j));
 
@@ -226,8 +277,8 @@ async function main() {
     let code = 1;
     try {
       await waitForHealth(80);
-      const p2 = await post('/api/price', { orderType: 'pickup', items: [HOTPOT], tipAmount: 0 });
-      const okOrder = await post('/api/orders', orderFor('OPEN-1', p2.j.total));
+      const p2 = await post('/api/price', { orderType: 'pickup', items: [HOTPOT], tipAmount: 0, customer: CUSTOMER });
+      const okOrder = await post('/api/orders', orderFor('OPEN-1', p2.j.total, { customer: guest(13) }));
       check('the same order is ACCEPTED inside opening hours',
         okOrder.status === 200 && okOrder.j && okOrder.j.ok === true,
         'status=' + okOrder.status + ' ' + JSON.stringify(okOrder.j));
@@ -237,10 +288,19 @@ async function main() {
       const paused = await post('/api/store', { acceptingOrders: false }, adminH());
       check('the owner can pause online orders', paused.status === 200 && paused.j && paused.j.acceptingOrders === false,
         'status=' + paused.status + ' ' + JSON.stringify(paused.j));
-      const pausedOrder = await post('/api/orders', orderFor('OPEN-2', p2.j.total));
-      check('a counter order is refused while orders are paused',
-        pausedOrder.status === 409 && pausedOrder.j && pausedOrder.j.error === 'not_accepting',
+      /* Same shape as "closed": the order reaches the board, the MONEY is
+         refused. A paused shop cannot be paid, so nothing cooks. */
+      const pausedOrder = await post('/api/orders', orderFor('OPEN-2', p2.j.total, { customer: guest(14) }));
+      check('a paused shop still writes the order to the board',
+        pausedOrder.status === 200 && pausedOrder.j && pausedOrder.j.ok === true,
         'status=' + pausedOrder.status + ' ' + JSON.stringify(pausedOrder.j));
+      const pausedCo = await post('/api/checkout', {
+        orderNo: 'OPEN-2', orderType: 'pickup', items: [HOTPOT], tipAmount: 0,
+        customer: guest(14), total: p2.j.total
+      });
+      check('but the payment is REFUSED while orders are paused',
+        pausedCo.status === 409 && pausedCo.j && pausedCo.j.error === 'not_accepting',
+        'status=' + pausedCo.status + ' ' + JSON.stringify(pausedCo.j));
 
       code = fail === 0 ? 0 : 1;
     } catch (e) {
@@ -260,7 +320,8 @@ function finish(code) {
   try { fs.rmSync(SCRATCH, { recursive: true, force: true }); } catch (e) {}
   console.log('\n' + '='.repeat(74));
   console.log(pass + ' passed, ' + fail + ' failed' +
-    (fail ? '  <-- /api/orders did not enforce the hours' : '  — /api/orders refuses counter orders while closed'));
+    (fail ? '  <-- a closed shop let money move, or let unpaid food cook'
+          : '  — closed: the board takes the order, the money cannot move, nothing cooks'));
   setTimeout(() => process.exit(code), 300);
 }
 

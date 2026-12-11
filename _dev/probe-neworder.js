@@ -14,9 +14,9 @@
      recomputes prices, so the payload only needs the bare minimum. */
   const payload = {
     orderType: 'pickup',
-    customer: { name: 'CDP Test', phone: '555-0100', when: 'ASAP', notes: '' },
+    customer: { name: 'CDP Test', phone: '4045550100', email: 'probe@example.com', when: 'ASAP', notes: '' },
     items: [{ name: 'Thai Milk Tea', qty: 2, unit: 4.99, mods: [], addons: [], note: '' }],
-    payMethod: 'counter',
+    payMethod: 'stripe',
     /* Server recomputes from items + tax + tip; the client-supplied total has
        to agree within 2¢ or the order is rejected. 2 × $4.99 = $9.98 subtotal
        + 6% tax (CONFIG.taxRate) = $10.58, with $0 tip. */

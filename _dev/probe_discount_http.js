@@ -65,7 +65,7 @@ function orderFor(n, couponCode, token, total) {
        delivery, and these suites are about money/printing, not channels. */
     orderType: 'dinein',
     table: '5',
-    customer: { name: 'Probe', phone: '', when: 'ASAP' },
+    customer: { name: 'Probe', phone: '4045550100', email: 'probe@example.com', when: 'ASAP' },
     items: [{ kind: 'hotpot', name: 'Hot Pot To Go', qty: 1, unit: UNIT, mods: [], addons: [], note: '' }],
     subtotal: SUBTOTAL,
     deliveryFee: 0,
@@ -73,8 +73,8 @@ function orderFor(n, couponCode, token, total) {
     tip: 0,
     surcharge: 0,
     total: total,
-    payMethod: 'counter',
-    paymentStatus: 'counter',
+    payMethod: 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     couponCode: couponCode || '',
     source: 'probe'

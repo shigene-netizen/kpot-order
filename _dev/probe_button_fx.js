@@ -25,6 +25,7 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -36,6 +37,21 @@ const BASE = 'http://127.0.0.1:' + PORT;
 const CDP_PORT = parseInt(process.env.CDP_PORT || '9374', 10);
 const CHROME = process.env.CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const ADMIN_KEY = 'button-fx-key-' + Date.now().toString(36);
+/* Stripe, stubbed. Every order is prepaid now (pay-at-counter is gone), so the
+   guest page goes through /api/checkout before it writes the order — and that
+   call would otherwise reach the real Stripe API with a fake key and leave the
+   button spinning. One server answers both paths: sessions and coupons. */
+const STRIPE_PORT = 8977;
+const stripeStub = http.createServer((req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.statusCode = 200;
+  if (/\/coupons/.test(req.url)) return res.end(JSON.stringify({ id: 'co_test_fx', valid: true }));
+  res.end(JSON.stringify({
+    id: 'cs_test_fx_' + Date.now().toString(36),
+    url: 'https://example.invalid/pay/cs_test_fx',
+    payment_intent: null
+  }));
+});
 const GUEST = 'Probe Guest';
 
 /* Every state file the server knows about is pointed at scratch, so this
@@ -142,10 +158,12 @@ async function main() {
   const profile = path.join(os.tmpdir(), 'kpot-button-fx-chrome-' + Date.now());
 
   const cleanup = async () => {
+    try { stripeStub.close(); } catch (e) {}
     await teardown([chrome, server], [SCRATCH, profile]);
   };
 
   try {
+    await new Promise((r) => stripeStub.listen(STRIPE_PORT, '127.0.0.1', r));
     server = spawn(process.execPath, ['server.js'], {
       cwd: ROOT,
       env: Object.assign({}, process.env, {
@@ -166,7 +184,8 @@ async function main() {
         KPOT_MENU_FILE: path.join(SCRATCH, 'menu.local.json'),
         KPOT_SECRETS_FILE: path.join(SCRATCH, 'secrets.local.json'),
         ORDERS_BACKUP_DIR: path.join(SCRATCH, 'order-backups'),
-        STRIPE_SECRET_KEY: 'sk_test_button_fx_not_a_real_key'
+        STRIPE_SECRET_KEY: 'sk_test_button_fx_not_a_real_key',
+        KPOT_STRIPE_API_BASE: 'http://127.0.0.1:' + STRIPE_PORT + '/v1/checkout/sessions'
       }),
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -306,7 +325,9 @@ async function main() {
          a probe that leaves it blank is stopped by the same validation a
          guest is, before the submit path this probe exists to test. */
       const e = document.querySelector('#cEmail'); if (e) e.value = 'button-fx-probe@example.invalid';
-      const c = document.querySelector('[data-pay="counter"]'); if (c) c.click();
+      /* The counter card is gone as an option (owner's decision, 2026-12-10):
+         every order is prepaid, so the page's own default — card — is what a
+         guest gets. Nothing to click. */
       return true;
     })()`);
 
@@ -340,7 +361,13 @@ async function main() {
     })()`);
     check('while the server decides, the button is disabled with a spinner',
       !!busy && busy.disabled && busy.spinner, JSON.stringify(busy));
-    check('and it says so in words', !!busy && /Submitting/.test(busy.label), 'label=' + (busy && busy.label));
+    /* The wording follows the path: a card order opens Stripe first, so the
+       button says "Starting secure checkout…" before it ever says
+       "Submitting…". Either is the point — it must SAY something, not just
+       grey out. */
+    check('and it says so in words',
+      !!busy && /Submitting|Starting secure checkout/i.test(busy.label),
+      'label=' + (busy && busy.label));
 
     /* The impatient double-tap, inside the busy window. */
     await cdp.evalJs(`document.querySelector('#placeOrder').click()`);
@@ -364,8 +391,9 @@ async function main() {
     check('ONE order reached the board — the double-tap cost nothing',
       mine.length === 1, 'orders=' + mine.length);
     if (mine.length) {
-      check('it went through as a pay-at-counter order',
-        mine[0].payMethod === 'counter' && mine[0].paymentStatus === 'counter',
+      check('it went through as a PREPAID card order',
+        mine[0].payMethod === 'stripe' &&
+          mine[0].paymentStatus !== 'paid' && mine[0].paymentStatus !== 'verified',
         'payMethod=' + mine[0].payMethod + ' paymentStatus=' + mine[0].paymentStatus);
       check('and the two sides are on it', mine[0].items && mine[0].items.length >= 1,
         'items=' + (mine[0].items || []).map((i) => i.name + ' x' + i.qty).join(', '));

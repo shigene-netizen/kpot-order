@@ -1,30 +1,28 @@
-/* Test for the prepayment rule — pay BEFORE the kitchen, on pickup AND
- * delivery.
+/* Test for the prepayment rule — EVERY order is paid before the kitchen.
  *
- * The owner's rule (2026-10-22, final): every PICKUP and every DELIVERY order
- * must be paid before it is sent to the kitchen, and pay-at-counter is not
- * accepted on either. Only a guest sitting at a table may run a tab. The rule
- * started the same day as "$20 and over"; the threshold is gone.
+ * The owner's rule (2026-12-10, final): pay at the counter is not accepted at
+ * all. Every order, on every channel, must be paid before it is sent to the
+ * kitchen. This retired the 2026-10-22 rule that let a dine-in guest run a
+ * tab, and with it the $20 ceiling on how large a tab could get — a ceiling
+ * on tab size has no subject once no tab exists.
  *
  * The rule has TWO arms, both in server.js, and this test LIFTS THE REAL
  * FUNCTIONS OUT of the source rather than re-implementing them — a
  * re-implementation would only prove the test agrees with itself.
  *
- *   1. THE PAYMENT ARM (counterChannelVerdict). Pay-at-counter is refused on
- *      pickup and delivery at order creation, at ANY total, with or without
- *      an online method, and with no config switch to turn it off.
+ *   1. THE PAYMENT ARM (counterChannelVerdict). Pay-at-counter is refused at
+ *      order creation on EVERY channel, at ANY total, with or without an
+ *      online method, and with no config switch to turn it off.
  *
  *   2. THE KITCHEN ARM (kitchenHold). Whatever the pay method, an order whose
  *      payment is not confirmed cannot reach 'preparing' — not by the kitchen
- *      automation, not by a staff tap. Dine-in is exempt ONLY up to the
- *      table-tab cap ($20); over it, a large unpaid tab is held too
- *      (owner's decision, 2026-12-10).
+ *      automation, not by a staff tap. No channel is exempt.
  *
  * Getting this wrong is expensive in both directions:
- *   - too permissive → unpaid pickup/delivery food is cooked and never
- *     collected, and the loss is the whole ticket;
- *   - too strict     → dine-in tabs stop working, and a $12 bowl at a table
- *     gets pushed online.
+ *   - too permissive → unpaid food is cooked and never collected, and the loss
+ *     is the whole ticket;
+ *   - too strict     → a guest who HAS paid cannot get their food cooked, and
+ *     the shop turns away money it already has.
  *
  * Run:  node _dev/test_prepay.js
  */
@@ -53,16 +51,9 @@ function grab(name) {
    isPaidStatus ever stops counting 'paid', this suite goes red. */
 const L = require(path.join(ROOT, 'customers.js'));
 
-/* kitchenHold() also asks counterMaxTotal() for the dine-in table-tab ceiling,
-   which reads ASSETS.CONFIG.payment.counter.maxTotal. Provide the shipped cap
-   ($20) so the lifted functions see the same number the server does. */
-const ctx = {
-  console, L,
-  ASSETS: { CONFIG: { payment: { counter: { maxTotal: 20 } } } }
-};
+const ctx = { console, L };
 vm.createContext(ctx);
 vm.runInContext(
-  grab('counterMaxTotal') + '\n' +
   grab('counterChannelVerdict') + '\n' +
   grab('kitchenHold') + '\n' +
   'this.cv = (payMethod, orderType, extra) => counterChannelVerdict(payMethod, orderType, extra);\n' +
@@ -83,36 +74,35 @@ function check(desc, got, wantBlocked, wantCode) {
     '  got=' + (got.blocked ? 'BLOCKED(' + got.code + ')' : 'allowed')
   );
 }
+function channelIs(desc, v, want) {
+  const ok = v.channel === want;
+  if (ok) pass++; else fail++;
+  console.log((ok ? '  ok  ' : '  FAIL') + '  ' + desc +
+    (ok ? '' : '\n         got channel=' + v.channel));
+}
 
 /* ========================================================================== */
-console.log('--- payment arm: pay-at-counter on pickup / delivery (counterChannelVerdict) ---');
+console.log('--- payment arm: pay-at-counter is refused on EVERY channel (counterChannelVerdict) ---');
 /* ========================================================================== */
 
-/* --- the two channels that must prepay, at any total ---------------------- */
+/* --- every channel, at any total ----------------------------------------- */
 check('counter pickup $16.95 → BLOCKED (no threshold any more)',
   cv('counter', 'pickup'), true, 'counter_not_allowed');
 check('counter pickup $3.50 → BLOCKED (a small unpaid pickup is still a no-show)',
   cv('counter', 'pickup'), true, 'counter_not_allowed');
 check('counter delivery → BLOCKED (it leaves the building)',
   cv('counter', 'delivery'), true, 'counter_not_allowed');
-{
-  const v = cv('counter', 'pickup');
-  const ok = v.channel === 'pickup';
-  if (ok) pass++; else fail++;
-  console.log((ok ? '  ok  ' : '  FAIL') + '  the refusal names the channel (pickup)' +
-    (ok ? '' : '\n         got channel=' + v.channel));
-}
-{
-  const v = cv('counter', 'delivery');
-  const ok = v.channel === 'delivery';
-  if (ok) pass++; else fail++;
-  console.log((ok ? '  ok  ' : '  FAIL') + '  the refusal names the channel (delivery)' +
-    (ok ? '' : '\n         got channel=' + v.channel));
-}
+/* The 2026-12-10 change. Dine-in used to be the one channel that could run a
+   tab; this is the assertion that would have passed under the old rule and
+   must fail now. */
+check('counter DINE-IN → BLOCKED (the tab is retired; this is the 2026-12-10 rule)',
+  cv('counter', 'dinein'), true, 'counter_not_allowed');
+check('counter dine-in $3.50 → BLOCKED (size is irrelevant, there is no tab)',
+  cv('counter', 'dinein'), true, 'counter_not_allowed');
 
-/* --- dine-in is the one channel that may run a tab ------------------------ */
-check('counter dine-in → allowed (the guest is in the building)',
-  cv('counter', 'dinein'), false);
+channelIs('the refusal names the channel (pickup)', cv('counter', 'pickup'), 'pickup');
+channelIs('the refusal names the channel (delivery)', cv('counter', 'delivery'), 'delivery');
+channelIs('the refusal names the channel (dine-in)', cv('counter', 'dinein'), 'dinein');
 
 /* --- there is NO switch --------------------------------------------------- */
 /* The old shape had `pickup.prepayOver` (a threshold) and
@@ -127,6 +117,9 @@ check('a cfg saying prepayOver: 0 + allowCounter: true cannot unblock it (no swi
 check('…and the same cfg cannot unblock a delivery either',
   cv('counter', 'delivery', { pickup: { prepayOver: 0 }, delivery: { allowCounter: true } }),
   true, 'counter_not_allowed');
+check('…nor a dine-in tab (maxTotal cannot bring the tab back)',
+  cv('counter', 'dinein', { payment: { counter: { maxTotal: 1000 } } }),
+  true, 'counter_not_allowed');
 
 /* --- an unknown order type fails CLOSED ----------------------------------- */
 /* A typo in the payload must not become a way to pay cash for a delivery. */
@@ -139,6 +132,8 @@ check('counter + missing order type → BLOCKED (fail closed)',
 /* Those orders are held by the kitchen arm instead, if the money is not in. */
 check('stripe pickup → allowed by this rule (prepaid by definition)',
   cv('stripe', 'pickup'), false);
+check('stripe dine-in → allowed by this rule (the channel is not the issue)',
+  cv('stripe', 'dinein'), false);
 check('venmo pickup → allowed by this rule',
   cv('venmo', 'pickup'), false);
 check('zelle pickup → allowed by this rule',
@@ -153,7 +148,7 @@ check('no method at all → allowed by this rule',
   cv(undefined, 'pickup'), false);
 
 /* ========================================================================== */
-console.log('\n--- kitchen arm: an unpaid pickup/delivery order held out of the kitchen (kitchenHold) ---');
+console.log('\n--- kitchen arm: an unpaid order is held out of the kitchen, on every channel (kitchenHold) ---');
 /* ========================================================================== */
 
 const ord = (total, paymentStatus, orderType) => ({
@@ -178,17 +173,19 @@ check('pickup, MISSING payment status → BLOCKED (fail closed)',
 check('pickup, empty-string payment status → BLOCKED (fail closed)',
   kh(ord(20.12, '')), true, 'unpaid_before_kitchen');
 
-/* --- delivery: the same rule, and it has no dine-in escape hatch ---------- */
+/* --- delivery: the same rule ---------------------------------------------- */
 check('delivery $30 pending → BLOCKED',
   kh(ord(30, 'pending', 'delivery')), true, 'unpaid_before_kitchen');
 check('delivery $8 counter → BLOCKED (below the $10 minimum, still not cookable)',
   kh(ord(8, 'counter', 'delivery')), true, 'unpaid_before_kitchen');
+channelIs('the hold names the channel and the total',
+  kh(ord(30, 'pending', 'delivery')), 'delivery');
 {
   const v = kh(ord(30, 'pending', 'delivery'));
-  const ok = v.channel === 'delivery' && v.total === 30;
+  const ok = v.total === 30;
   if (ok) pass++; else fail++;
-  console.log((ok ? '  ok  ' : '  FAIL') + '  the hold names the channel and the total' +
-    (ok ? '' : '\n         got channel=' + v.channel + ' total=' + v.total));
+  console.log((ok ? '  ok  ' : '  FAIL') + '  …and the total' +
+    (ok ? '' : '\n         got total=' + v.total));
 }
 
 /* --- the threshold is GONE: a small unpaid order is held too -------------- */
@@ -212,22 +209,26 @@ check('delivery paid → allowed',
 check('$0.00 credit-covered pickup, verified → allowed (nothing is owed)',
   kh(ord(0, 'verified')), false);
 
-/* --- dine-in: a small tab is exempt, a large one must prepay ------------- */
-/* The guest is at a table and the tab is the design — but only up to the
-   counter cap ($20). Over it, a large unpaid tab is the same no-show risk as
-   pickup/delivery, so it is held until the money is confirmed (2026-12-10). */
-check('dine-in $16.95 counter → allowed (small tab, under the $20 cap)',
-  kh(ord(16.95, 'counter', 'dinein')), false);
-check('dine-in $20 counter → allowed (exactly at the cap, not over it)',
-  kh(ord(20, 'counter', 'dinein')), false);
-check('dine-in $100 counter → BLOCKED (over the $20 cap, unpaid)',
+/* --- dine-in: NO exemption any more -------------------------------------- */
+/* These are the assertions the 2026-12-10 decision exists to flip. Under the
+   old rule every "allowed" line below was the expected answer. */
+check('dine-in $16.95 counter → BLOCKED (the tab is retired)',
+  kh(ord(16.95, 'counter', 'dinein')), true, 'unpaid_before_kitchen');
+check('dine-in $20 counter → BLOCKED (being exactly at the old cap buys nothing)',
+  kh(ord(20, 'counter', 'dinein')), true, 'unpaid_before_kitchen');
+check('dine-in $3.50 counter → BLOCKED (small is not exempt either)',
+  kh(ord(3.5, 'counter', 'dinein')), true, 'unpaid_before_kitchen');
+check('dine-in $100 counter → BLOCKED',
   kh(ord(100, 'counter', 'dinein')), true, 'unpaid_before_kitchen');
-check('dine-in $100 pending → BLOCKED (over the cap, unpaid)',
+check('dine-in $100 pending → BLOCKED',
   kh(ord(100, 'pending', 'dinein')), true, 'unpaid_before_kitchen');
-check('dine-in $100 paid → allowed (over the cap but the money is in)',
+channelIs('the dine-in hold names its channel', kh(ord(100, 'counter', 'dinein')), 'dinein');
+check('dine-in $100 paid → allowed (the money is in)',
   kh(ord(100, 'paid', 'dinein')), false);
-check('dine-in $100 verified → allowed (over the cap, Stripe confirmed)',
+check('dine-in $100 verified → allowed (Stripe confirmed)',
   kh(ord(100, 'verified', 'dinein')), false);
+check('dine-in $3.50 paid → allowed',
+  kh(ord(3.5, 'paid', 'dinein')), false);
 
 /* --- an unknown order type fails CLOSED ----------------------------------- */
 check('unrecognised order type, unpaid → BLOCKED (fail closed)',
@@ -242,11 +243,11 @@ check('NaN total, unpaid → still BLOCKED (the decision is about the money, not
   kh(ord(NaN, 'pending')), true, 'unpaid_before_kitchen');
 
 /* ========================================================================== */
-console.log('\n--- the shipped config has no switches, and the old ones are really gone ---');
+console.log('\n--- the shipped config has no switches, and the retired ones are really gone ---');
 /* ========================================================================== */
-/* Comments are stripped first: config.js explains in prose that `prepayOver`
-   and `allowCounter` no longer exist, and a naive regex would read that as
-   the real settings. */
+/* Comments are stripped first: config.js explains in prose that `prepayOver`,
+   `allowCounter` and `maxTotal` no longer exist, and a naive regex would read
+   that as the real settings. */
 const configSrc = fs.readFileSync(path.join(ROOT, 'assets', 'config.js'), 'utf8');
 const configCode = configSrc
   .replace(/\/\*[\s\S]*?\*\//g, '')   // block comments
@@ -268,7 +269,11 @@ function present(desc, re, code) {
 
 absent('config.js has NO pickup.prepayOver (the threshold is retired)', /prepayOver\s*:/, configCode);
 absent('config.js has NO delivery.allowCounter (the hatch is retired)', /allowCounter\s*:/, configCode);
-present('config.js still ships the dine-in table-tab ceiling (maxTotal)', /maxTotal\s*:\s*[1-9]/, configCode);
+/* 2026-12-10: with no tab at any size there is no size to cap, so the number
+   is gone too — a leftover `maxTotal` would be a rule that cannot fire, which
+   is worse than no rule because it reads like one that does. */
+absent('config.js has NO counter.maxTotal (the tab ceiling died with the tab)',
+  /maxTotal\s*:/, configCode);
 
 /* The two codes are the contract between the server and the two pages that
    react to a refusal. Pinned here because a rename would otherwise show up
@@ -278,6 +283,8 @@ const boardSrc = fs.readFileSync(path.join(ROOT, 'admin-orders.html'), 'utf8');
 present('app.js recovers from counter_not_allowed', /counter_not_allowed/, appSrc);
 absent('app.js no longer knows the retired pickup_prepay_required',
   /pickup_prepay_required/, appSrc);
+absent('app.js no longer knows the retired counter_over_cap',
+  /counter_over_cap/, appSrc);
 present('the board greys out PREPARING on a held order (kitchenHeld)', /function kitchenHeld\(/, boardSrc);
 present('server.js answers the hold with unpaid_before_kitchen', /unpaid_before_kitchen/, src);
 

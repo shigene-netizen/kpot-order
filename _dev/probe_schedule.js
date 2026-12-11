@@ -70,7 +70,17 @@ function dateKey(ms) {
     String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
-const priceBody = (orderType) => ({ orderType: orderType, items: [HOTPOT], tipAmount: 0 });
+/* The customer block travels with the PRICE call too, not just the order.
+   The welcome discount is resolved from the phone number (resolveOrderDiscount
+   -> resolveFirstTime), so a price call without it quotes the undiscounted
+   total and every order below then fails total_mismatch against the discounted
+   one. The real client sends the phone with both calls; the probe has to. */
+const priceBody = (orderType) => ({
+  orderType: orderType,
+  items: [HOTPOT],
+  tipAmount: 0,
+  customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' }
+});
 
 /* Pay-at-counter is REFUSED on delivery (counterDeliveryVerdict in server.js):
    a delivery leaves the building, so there is no counter to collect at. Every
@@ -88,7 +98,7 @@ const orderFor = (no, total, extra) => {
     token: 'sched-' + no,
     orderType: 'delivery',
     table: '',
-    customer: { name: 'Alex Smith', phone: '' },
+    customer: { name: 'Alex Smith', phone: '4045550100', email: 'probe@example.com' },
     items: [HOTPOT],
     subtotal: 0, deliveryFee: 0, tax: 0, tip: 0, surcharge: 0,
     total: total,
@@ -269,6 +279,18 @@ async function main() {
     'status=' + ok1.status + ' ' + JSON.stringify(ok1.j));
   const id1 = ok1.j && ok1.j.id;
 
+  /* The phone has now ordered, so it is no longer a first-time guest: the
+     welcome discount is gone and the same cart prices $3 higher. Re-quote with
+     the SAME phone for the orders below — otherwise they are refused for
+     total_mismatch and the capacity checks measure nothing. */
+  const fillPrice = await post('/api/price', priceBody('delivery'));
+  const fillTotal = fillPrice.j && fillPrice.j.total;
+  check('the same cart now prices without the first-visit discount',
+    typeof fillTotal === 'number' && fillTotal > dTotal &&
+      (fillPrice.j.discount || 0) === 0 && !fillPrice.j.discountCode,
+    'firstTime=' + dTotal + ' returning=' + fillTotal +
+      ' discount=' + (fillPrice.j && fillPrice.j.discount));
+
   const board = await adminOrders();
   const o1 = (board.j.orders || []).find((o) => o.id === id1);
   check('the board shows it against the chosen day and window',
@@ -290,14 +312,14 @@ async function main() {
 
   let last = null;
   for (let i = 2; i <= usable.cap; i++) {
-    last = await post('/api/orders', orderFor('SCH-FILL-' + i, dTotal, {
+    last = await post('/api/orders', orderFor('SCH-FILL-' + i, fillTotal, {
       schedule: { date: day.iso, slot: usable.id }
     }));
   }
   check('the window can be filled to its cap',
     last && last.status === 200, 'status=' + (last && last.status) + ' ' + JSON.stringify(last && last.j));
 
-  const overflow = await post('/api/orders', orderFor('SCH-OVER', dTotal, {
+  const overflow = await post('/api/orders', orderFor('SCH-OVER', fillTotal, {
     schedule: { date: day.iso, slot: usable.id }
   }));
   check('the next guest is told the window is FULL (not silently overbooked)',

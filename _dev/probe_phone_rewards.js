@@ -93,7 +93,7 @@ const orderFor = (no, phone, claim, extra) => Object.assign({
      delivery, and these suites are about money/discounts, not channels. */
   orderType: 'dinein',
   table: '5',
-  customer: { name: 'Guest', phone: phone },
+  customer: { name: 'Guest', phone: phone , email: 'probe@example.com'},
   items: [HOTPOT],
   subtotal: SUBTOTAL,
   deliveryFee: 0,
@@ -101,8 +101,8 @@ const orderFor = (no, phone, claim, extra) => Object.assign({
   tip: 0,
   surcharge: 0,
   total: TOTAL,
-  payMethod: 'counter',
-  paymentStatus: 'counter',
+  payMethod: 'stripe',
+  paymentStatus: 'pending',
   paid: false,
   source: 'probe'
 }, extra || {});
@@ -122,7 +122,7 @@ async function topUpBob() {
   const row = (await members()).j.customers.find((c) => c.phone === BOB);
   const have = row ? Number(row.points) || 0 : 0;
   const gap = 140 - have;
-  if (gap > 0) await adjust({ phone: BOB, delta: gap, note: 'probe top-up' });
+  if (gap > 0) await adjust({ phone: BOB, email: 'probe@example.com', delta: gap, note: 'probe top-up' });
   const back = (await members()).j.customers.find((c) => c.phone === BOB);
   return Number(back && back.points) || 0;
 }
@@ -177,10 +177,10 @@ async function main() {
     at: new Date(Date.now() - 86400000).toISOString(),
     status: 'received',
     orderType: 'dinein',
-    customer: { name: 'Carol Jones', phone: CAROL },
+    customer: { name: 'Carol Jones', phone: CAROL , email: 'probe@example.com'},
     total: TOTAL,
-    payMethod: 'counter',
-    paymentStatus: 'counter'
+    payMethod: 'stripe',
+    paymentStatus: 'pending'
   }], null, 2));
 
   server = spawn(process.execPath, ['server.js'], {
@@ -221,8 +221,8 @@ async function main() {
 
   /* ---------------------------------------------------------------- seed -- */
   console.log('\n-- Bob has rewards worth having --');
-  await adjust({ phone: BOB, name: 'Bob Smith', delta: 140, note: 'probe seed' });
-  await adjust({ phone: BOB, coupon: { value: 5, label: '$5 off' }, note: 'probe seed' });
+  await adjust({ phone: BOB, email: 'probe@example.com', name: 'Bob Smith', delta: 140, note: 'probe seed' });
+  await adjust({ phone: BOB, email: 'probe@example.com', coupon: { value: 5, label: '$5 off' }, note: 'probe seed' });
   await adjust({ phone: BOB, email: 'bob@example.com', note: 'probe seed' });
   const bobRow = (await members()).j.customers.find((c) => c.phone === BOB);
   check('Bob is seeded with 140 points, a $5 reward and an e-mail',
@@ -251,7 +251,7 @@ async function main() {
 
   /* ------------------------------------- and nothing else is needed ----- */
   console.log('\n-- A phone number and nothing else SPENDS it --');
-  const spend = await post('/api/price', priceBody({ phone: BOB, redeemPoints: true }));
+  const spend = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', redeemPoints: true }));
   check('the price endpoint takes the points off with no credential',
     spend.status === 200 && Math.abs(spend.j.discount - 10) < 0.02,
     spend.status + ' ' + JSON.stringify(spend.j));
@@ -262,7 +262,7 @@ async function main() {
     spend.j && spend.j.discountSource === 'loyalty', JSON.stringify(spend.j));
 
   const orderSpend = await post('/api/orders', orderFor('KP-PH-4', BOB, newClaim(), {
-    loyalty: { phone: BOB, redeemPoints: true },
+    loyalty: { phone: BOB, email: 'probe@example.com', redeemPoints: true },
     total: AFTER_POINTS
   }));
   check('the ORDER endpoint applies it too, not just the quote',
@@ -273,18 +273,18 @@ async function main() {
      does not exist must be refused rather than quietly treated as "no
      coupon", because a silent zero-discount order is how a guest ends up
      paying full price and blaming the till. */
-  const noSuchCoupon = await post('/api/price', priceBody({ phone: BOB, couponId: 'cp_does_not_exist' }));
+  const noSuchCoupon = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', couponId: 'cp_does_not_exist' }));
   check('an unknown coupon id is refused rather than silently ignored',
     noSuchCoupon.status === 409 && noSuchCoupon.j.error === 'coupon_unavailable',
     noSuchCoupon.status + ' ' + JSON.stringify(noSuchCoupon.j));
-  const noCouponAtAll = await post('/api/price', priceBody({ phone: BOB, couponId: '' }));
+  const noCouponAtAll = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', couponId: '' }));
   check('while an empty one simply means "no coupon today"',
     noCouponAtAll.status === 200 && noCouponAtAll.j.discount === 0,
     noCouponAtAll.status + ' ' + JSON.stringify(noCouponAtAll.j));
 
   const realCoupon = (bare.j.coupons || [])[0];
   const couponOk = realCoupon
-    ? await post('/api/price', priceBody({ phone: BOB, couponId: realCoupon.id }))
+    ? await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', couponId: realCoupon.id }))
     : { status: 0, j: null };
   check('and a REAL coupon id comes off the bill',
     couponOk.status === 200 && Math.abs(couponOk.j.discount - 5) < 0.02,
@@ -300,6 +300,9 @@ async function main() {
     check('POST ' + route + ' is a 404 (it used to ' + why + ')',
       r.status === 404, r.status + ' ' + JSON.stringify(r.j));
   }
+  /* ONLY the retired field. Carrying an `email` here would be a legitimate
+     staff action in its own right, so the call would answer 200 for the wrong
+     reason and the assertion below would prove nothing about issueCode. */
   const counterCode = await adjust({ phone: BOB, issueCode: true, note: 'probe' });
   check('the counter can no longer mint a code — the shop says "nothing to do"',
     counterCode.status === 400 && counterCode.j.error === 'nothing_to_do',
@@ -328,13 +331,13 @@ async function main() {
      `device_required` refusal; a probe that still expected that would now fail,
      which is exactly how a half-reverted change gets caught. */
   await topUpBob();
-  const wrong = await post('/api/price', priceBody({ phone: BOB, redeemPoints: true, device: 'not-a-real-token' }));
+  const wrong = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', redeemPoints: true, device: 'not-a-real-token' }));
   check('a WRONG credential is simply ignored — no refusal, no discount change',
     wrong.status === 200 && Math.abs(wrong.j.discount - 10) < 0.02 &&
     Math.abs(wrong.j.total - AFTER_POINTS) < 0.02,
     wrong.status + ' ' + JSON.stringify(wrong.j));
   await topUpBob();
-  const nothingAtAll = await post('/api/price', priceBody({ phone: BOB, redeemPoints: true, device: '' }));
+  const nothingAtAll = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', redeemPoints: true, device: '' }));
   check('and so is an empty one',
     nothingAtAll.status === 200 && Math.abs(nothingAtAll.j.discount - 10) < 0.02,
     nothingAtAll.status + ' ' + JSON.stringify(nothingAtAll.j));
@@ -347,18 +350,18 @@ async function main() {
   /* Cross-account: Carol cannot use Bob's number, because she would have to
      type Bob's number. What IS still worth pinning is that a token minted for
      Bob does not silently become Carol's when her number is sent with it. */
-  const mixed = await post('/api/price', priceBody({ phone: CAROL, redeemPoints: true, device: token }));
+  const mixed = await post('/api/price', priceBody({ phone: CAROL, email: 'probe@example.com', redeemPoints: true, device: token }));
   check('Bob\'s credential sent with Carol\'s number earns her nothing',
     mixed.status === 409 && (mixed.j.error === 'unknown_customer' || mixed.j.error === 'bad_phone'),
     mixed.status + ' ' + JSON.stringify(mixed.j));
 
   /* ------------------------------- the panic button still works --------- */
   console.log('\n-- "Stop remembering this browser" is still a real action --');
-  const revoked = await adjust({ phone: BOB, revokeDevices: true, note: 'probe revoke' });
+  const revoked = await adjust({ phone: BOB, email: 'probe@example.com', revokeDevices: true, note: 'probe revoke' });
   check('revoking devices is accepted', revoked.status === 200 && revoked.j.customer.devices === 0,
     JSON.stringify(revoked.j && revoked.j.customer && revoked.j.customer.devices));
   await topUpBob();
-  const afterRevoke = await post('/api/price', priceBody({ phone: BOB, redeemPoints: true, device: token }));
+  const afterRevoke = await post('/api/price', priceBody({ phone: BOB, email: 'probe@example.com', redeemPoints: true, device: token }));
   check('and costs Bob nothing at all — he types his number and spends',
     afterRevoke.status === 200 && Math.abs(afterRevoke.j.discount - 10) < 0.02,
     afterRevoke.status + ' ' + JSON.stringify(afterRevoke.j));

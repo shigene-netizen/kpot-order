@@ -136,12 +136,12 @@ function apiOrder(extra) {
     token: 'src-' + Date.now().toString(36),
     orderType: 'dinein',
     table: '5',
-    customer: { name: GUEST_NAME, phone: GUEST_PHONE, when: 'ASAP', notes: '' },
+    customer: { name: GUEST_NAME, phone: GUEST_PHONE, email: 'probe@example.com', when: 'ASAP', notes: '' },
     items: [{ kind: 'hotpot', name: 'Build Your Own Bowl', qty: 1, unit, mods: ['Broth: Japanese Miso'], addons: [], note: '' }],
     subtotal, deliveryFee: 0, tax, tip: 0, surcharge: 0,
     total: Math.round((subtotal + tax) * 100) / 100,
-    payMethod: 'counter',
-    paymentStatus: 'counter',
+    payMethod: 'stripe',
+    paymentStatus: 'pending',
     paid: false,
     source: 'storefront'
   }, extra || {});

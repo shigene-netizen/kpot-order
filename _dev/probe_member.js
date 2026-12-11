@@ -77,7 +77,7 @@ const orderFor = (no, total, extra) => Object.assign({
      delivery, and these suites are about money/discounts, not channels. */
   orderType: 'dinein',
   table: '5',
-  customer: { name: 'Bob Smith', phone: '(678) 335-5388' },
+  customer: { name: 'Bob Smith', phone: '(678) 335-5388', email: 'probe@example.com' },
   items: [HOTPOT],
   subtotal: 15.99,
   deliveryFee: 0,
@@ -85,8 +85,8 @@ const orderFor = (no, total, extra) => Object.assign({
   tip: 0,
   surcharge: 0,
   total: total,
-  payMethod: 'counter',
-  paymentStatus: 'counter',
+  payMethod: 'stripe',
+  paymentStatus: 'pending',
   paid: false,
   source: 'probe'
 }, extra || {});
@@ -124,10 +124,10 @@ fs.writeFileSync(path.join(SCRATCH, 'orders.local.json'), JSON.stringify([{
   at: new Date(Date.now() - 86400000).toISOString(),
   status: 'received',
   orderType: 'dinein',
-  customer: { name: 'Warm Up', phone: '(678) 335-5388' },
+  customer: { name: 'Warm Up', phone: '(678) 335-5388', email: 'probe@example.com' },
   total: 16.95,
-  payMethod: 'counter',
-  paymentStatus: 'counter'
+  payMethod: 'stripe',
+  paymentStatus: 'pending'
 }], null, 2));
 
 const server = spawn(process.execPath, ['server.js'], {

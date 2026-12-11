@@ -1730,6 +1730,21 @@
     return local.length === 10 ? local : null;
   }
 
+  /* The mobile number must be exactly ten US digits, never an eleven-digit
+     "+1 678 …" (owner's decision, 2026-12-10). It is the rewards key, so it is
+     worth making the valid form the EASY one to type instead of rejecting at
+     the end: digits only, a pasted country code dropped, brackets and dash
+     added as the guest goes, and nothing past the tenth digit accepted.
+     clientPhone() above is the validator; this is only the presentation. */
+  function formatPhoneInput(raw) {
+    let d = String(raw == null ? '' : raw).replace(/\D/g, '');
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    d = d.slice(0, 10);
+    if (d.length <= 3) return d;
+    if (d.length <= 6) return '(' + d.slice(0, 3) + ') ' + d.slice(3);
+    return '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6);
+  }
+
   /* ------------------------------------------------------------------ */
   /* The device credential — CONVENIENCE ONLY since 2026-10-16            */
   /* ------------------------------------------------------------------ */
@@ -2282,59 +2297,33 @@
     return 'counter';
   }
 
-  /* ---- Pay-at-counter ceiling (guest side) ------------------------------
-     Mirrors the rule in server.js, which is the copy that actually enforces
-     it. This one exists so the guest never walks into a dead end: the option
-     is shown disabled with the reason, and an over-cap cart is moved to an
-     online method automatically.
+  /* ---- Pay at the counter is NOT AVAILABLE (guest side) ------------------
+     Owner's decision (2026-12-10, final): every order is paid before the
+     kitchen starts, so the counter can never be chosen — not on pickup, not
+     on delivery, and no longer on dine-in either. That retired the old
+     "dine-in only" rule AND the $20 ceiling on table tabs in one go: with no
+     tab at any size, there is no size to cap.
 
-     Switched off when there is no online method, for the same reason as on
-     the server — a ceiling with nothing to fall back to would block large
-     orders outright. */
-  function counterCap() {
-    const c = (CONFIG.payment && CONFIG.payment.counter) || {};
-    const n = Number(c.maxTotal);
-    return isFinite(n) && n > 0 ? n : 0;
-  }
-  function onlinePayMethod() {
-    const ready = readyPayMethods().filter((k) => k !== 'counter');
-    return ready.length ? ready[0] : null;
-  }
-  function counterBlockedByTotal() {
-    const cap = counterCap();
-    if (!cap) return false;
-    if (grandTotal() <= cap) return false;
-    return !!onlinePayMethod();
-  }
-
-  /* ---- Pay at the counter is DINE-IN ONLY --------------------------------
-     Owner's decision (2026-10-22, final): pickup and delivery must be paid
-     before the kitchen sees them, so the counter card is not offered on
-     either channel — at any total, with or without an online method.
+     The card stays VISIBLE and disabled with the reason, because hiding it
+     would leave a guest looking for cash wondering where the option went.
 
      Mirrors counterChannelVerdict() in server.js, which is the copy that
      actually enforces it. This one exists so the guest reads the reason
      instead of tapping a button that dead-ends. */
-  function counterBlockedByChannel() {
-    return state.orderType === 'pickup' || state.orderType === 'delivery';
+  function onlinePayMethod() {
+    const ready = readyPayMethods().filter((k) => k !== 'counter');
+    return ready.length ? ready[0] : null;
   }
+  function counterBlocked() { return true; }
 
-  /* The single question the checkout asks before letting the counter card be
-     picked: is pay-at-counter allowed for THIS order? Two separate reasons,
-     one answer — so a new reason can never be added to one place and
-     forgotten in the other. */
-  function counterBlocked() {
-    return counterBlockedByTotal() || counterBlockedByChannel();
-  }
-
-  /* The one-line reason a blocked counter card carries, in place of its usual
-     blurb. Names the thing the guest can act on. */
+  /* The one-line reason the disabled counter card carries, in place of its
+     usual blurb. With no online method the shop genuinely cannot take the
+     order, so it says so and gives the phone number instead of pointing at a
+     button that is not there. */
   function counterBlockedBlurb() {
-    if (counterBlockedByChannel()) {
-      return (state.orderType === 'delivery' ? 'Delivery' : 'Pickup') +
-        ' orders must be paid online';
-    }
-    return 'Orders over ' + money(counterCap()) + ' must be paid online';
+    return onlinePayMethod()
+      ? 'Paid online before we cook'
+      : 'Not available — call ' + CONFIG.store.phone;
   }
 
   /* Ask the server whether online payment is actually wired up. On a plain
@@ -2411,10 +2400,9 @@
        has chosen for themselves, respect that instead of overriding it —
        and always recover if their choice is no longer available. */
     if (!state.payChosen || !payReady(state.payMethod)) state.payMethod = defaultPayMethod();
-    /* A cart that has grown past the ceiling — or a pickup/delivery order,
-       which is prepaid-only — can no longer be paid at the counter. Move the
-       guest to an online method rather than leaving them selected on an
-       option the server will refuse. */
+    /* The counter can never be paid at (2026-12-10), so a guest is always
+       moved to an online method rather than left selected on an option the
+       server will refuse. */
     if (state.payMethod === 'counter' && counterBlocked()) {
       state.payMethod = onlinePayMethod() || 'counter';
     }
@@ -2440,7 +2428,7 @@
     const body =
       '<div class="section-label" style="margin-top:4px">Your Details</div>' +
       '<div class="field"><label>Name</label><input id="cName" placeholder="e.g. Alex" value="' + esc(c.name) + '"></div>' +
-      '<div class="field"><label>Mobile</label><input id="cPhone" type="tel" inputmode="tel" placeholder="(555) 123-4567" value="' + esc(c.phone) + '"></div>' +
+      '<div class="field"><label>Mobile</label><input id="cPhone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="14" placeholder="(555) 123-4567" value="' + esc(c.phone) + '"><small class="hint" id="cPhoneHint">10 digits, no country code</small></div>' +
       '<div class="small dim" style="margin:8px 0 14px">Used for this order and Reward enrollment - not marketing SMS consent.</div>' +
       /* Shows the moment the server confirms this number has never ordered
          before — the guest sees the 10% before they pay, no code needed. */
@@ -2494,7 +2482,24 @@
      nothing else ever saw it) and look up what the number is worth. */
     const ph = $('#cPhone');
     if (ph) {
-      ph.oninput = () => { state.customer.phone = ph.value; scheduleLoyaltyLookup(); scheduleFirstVisitCheck(); };
+      ph.oninput = () => {
+        /* Format in place. The guest only ever types digits: the brackets and
+           dash appear as they go, a pasted "+1 (678) 335-5388" loses its
+           country code, and nothing past the tenth digit can be entered at
+           all. Reformatting puts the caret at the end, which is where it
+           already is for anyone typing or pasting a number in order. */
+        const after = formatPhoneInput(ph.value);
+        if (after !== ph.value) ph.value = after;
+        state.customer.phone = ph.value;
+        const hint = $('#cPhoneHint');
+        if (hint) {
+          hint.textContent = clientPhone(ph.value)
+            ? 'Looks good'
+            : '10 digits, no country code';
+        }
+        scheduleLoyaltyLookup();
+        scheduleFirstVisitCheck();
+      };
       ph.onblur = () => { state.customer.phone = ph.value; lookupLoyalty(); };
     }
     /* Mirrored for the same reason as the phone: placeOrder() used to read the
@@ -2632,23 +2637,13 @@
       return 'Card, Apple Pay and Google Pay accepted.';
     }
     if (state.payMethod === 'counter') {
-      if (counterBlockedByChannel()) {
-        /* Reachable two ways: the guest tapped the disabled card (browsers do
-           let a tap through on some Android WebViews), or there is no online
-           method at all and the fallback had nowhere to move them. Both need
-           the truth — the second one needs the phone number. */
-        const label = state.orderType === 'delivery' ? 'Delivery' : 'Pickup';
-        return onlinePayMethod()
-          ? label + ' orders must be paid online — your order starts cooking once payment clears. Choose a method above to continue.'
-          : '⚠️ ' + label + ' must be paid online, but no online payment is set up yet. Please call ' + CONFIG.store.phone + '.';
-      }
-      if (counterBlockedByTotal()) {
-        /* Over the table-tab ceiling. Blocking implies an online method
-           exists, so this always has somewhere to send them. */
-        return 'Orders over ' + money(counterCap()) +
-          ' must be paid online. Choose a method above to continue.';
-      }
-      return 'Pay at your table when you are done — cash or card.';
+      /* Reachable two ways: the guest tapped the disabled card (browsers do
+         let a tap through on some Android WebViews), or there is no online
+         method at all and the fallback had nowhere to move them. Both need
+         the truth — the second one needs the phone number. */
+      return onlinePayMethod()
+        ? 'All orders are paid online before we start cooking — choose a method above to continue.'
+        : '⚠️ Orders must be paid online, but no online payment is set up yet. Please call ' + CONFIG.store.phone + '.';
     }
     if (state.payMethod === 'venmo') return 'You\'ll be sent to @' + p.handle + ' on Venmo to pay ' + money(grandTotal()) + '.';
     if (state.payMethod === 'zelle') return 'Send ' + money(grandTotal()) + ' to ' + p.recipient + ' via Zelle, then show the confirmation.';
@@ -2730,7 +2725,18 @@
     const phone = ($('#cPhone') || {}).value?.trim() || '';
     const email = ($('#cEmail') || {}).value?.trim() || '';
     if (!name) { toast('Please enter your name', 'err'); $('#cName').focus(); return; }
-    if (phone.replace(/\D/g, '').length < 7) { toast('Please enter a valid mobile number', 'err'); $('#cPhone').focus(); return; }
+    if (!clientPhone(phone)) {
+      toast('Enter a 10-digit US mobile number, without the 1', 'err');
+      $('#cPhone').focus();
+      return;
+    }
+    /* The payload carries state.customer, and the input events are what keep
+       it current. Autofill and a re-render can both set the FIELD without one
+       ever firing, so sync from the DOM before building the order — a guest
+       whose browser filled the form must not be told their number is missing
+       by the server. */
+    state.customer.phone = formatPhoneInput(phone);
+    state.customer.email = email;
     /* E-mail is now required: it is how we tell the guest their order is ready,
        and it is their reward enrollment contact. Catch a missing or malformed
        address here so the order never goes through without one. */
@@ -2757,23 +2763,22 @@
       toast(state.deliveryGeo.msg || 'That address is outside our delivery area. Please choose Pickup.', 'err');
       return;
     }
-    /* Pay at the counter is dine-in only (owner's decision, 2026-10-22). The
-       checkout already greys the card out and moves the guest to an online
-       method, so arriving here with it still selected means one of two
-       things: a browser that let a tap through a disabled button, or a shop
-       with no online method to fall back to. The server refuses either way —
-       say so here, where the form is still on screen to fix it, instead of
-       letting the guest think the order went through. */
+    /* Pay at the counter is not available at all (owner's decision,
+       2026-12-10). The checkout already greys the card out and moves the guest
+       to an online method, so arriving here with it still selected means one
+       of two things: a browser that let a tap through a disabled button, or a
+       shop with no online method to fall back to. The server refuses either
+       way — say so here, where the form is still on screen to fix it, instead
+       of letting the guest think the order went through. */
     if (state.payMethod === 'counter' && counterBlocked()) {
-      const label = state.orderType === 'delivery' ? 'Delivery' : 'Pickup';
       const alt = onlinePayMethod();
       if (alt) {
         state.payMethod = alt;
         openCheckout();
-        toast(label + ' orders must be paid online — switched you to ' +
+        toast('Orders must be paid online — switched you to ' +
           CONFIG.payment[alt].n + '.', 'err');
       } else {
-        toast(label + ' orders must be paid online, and online payment is not set up ' +
+        toast('Orders must be paid online, and online payment is not set up ' +
           'right now. Please call ' + CONFIG.store.phone + '.', 'err');
       }
       return;
@@ -3006,7 +3011,7 @@
     if (order.__rejected) {
       btnRestore($('#placeOrder'));
       const rej = order.__rejected;
-      if (rej.error === 'counter_over_cap' || rej.error === 'counter_not_allowed') {
+      if (rej.error === 'counter_not_allowed') {
         const alt = onlinePayMethod();
         if (alt) state.payMethod = alt;
         openCheckout();
